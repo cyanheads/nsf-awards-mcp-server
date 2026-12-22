@@ -16,6 +16,8 @@
 /coverage/
 /.vitest/
 /node_modules/.vitest-cache/
+# DuckDB is an optional dependency, and manifest.json turns SQL off.
+/node_modules/@duckdb/
 /logs/
 /.cache/
 /.tsbuildinfo*

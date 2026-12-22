@@ -38,7 +38,8 @@
         "@cyanheads/nsf-awards-mcp-server"
       ],
       "env": {
-        "MCP_TRANSPORT_TYPE": "stdio"
+        "MCP_TRANSPORT_TYPE": "stdio",
+        "CANVAS_PROVIDER_TYPE": "duckdb"
       }
     }
   }

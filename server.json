@@ -16,6 +16,26 @@
       "version": "0.1.0",
       "environmentVariables": [
         {
+          "name": "CANVAS_PROVIDER_TYPE",
+          "description": "Stages every finished analysis as DuckDB tables and adds the SQL tools.",
+          "format": "string",
+          "value": "duckdb"
+        },
+        {
+          "name": "NSF_CLAMP_LIMITS",
+          "description": "Lowers a count above its cap and says so. false rejects the call instead.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "true"
+        },
+        {
+          "name": "NSF_DATAFRAME_DROP_ENABLED",
+          "description": "Adds nsf_dataframe_drop, which deletes one SQL table, when SQL tables are on.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "false"
+        },
+        {
           "name": "MCP_LOG_LEVEL",
           "description": "Sets the minimum log level for output (e.g., 'debug', 'info', 'warn').",
           "format": "string",
@@ -34,6 +54,26 @@
       "runtimeHint": "npx",
       "version": "0.1.0",
       "environmentVariables": [
+        {
+          "name": "CANVAS_PROVIDER_TYPE",
+          "description": "Stages every finished analysis as DuckDB tables and adds the SQL tools.",
+          "format": "string",
+          "value": "duckdb"
+        },
+        {
+          "name": "NSF_CLAMP_LIMITS",
+          "description": "Lowers a count above its cap and says so. false rejects the call instead.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "true"
+        },
+        {
+          "name": "NSF_DATAFRAME_DROP_ENABLED",
+          "description": "Adds nsf_dataframe_drop, which deletes one SQL table, when SQL tables are on.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "false"
+        },
         {
           "name": "MCP_TRANSPORT_TYPE",
           "description": "Selects the HTTP transport.",

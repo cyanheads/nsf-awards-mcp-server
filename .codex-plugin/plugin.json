@@ -33,7 +33,7 @@
   "interface": {
     "displayName": "nsf-awards-mcp-server",
     "shortDescription": "Search National Science Foundation awards and total the money by state, institution, or program.",
-    "longDescription": "Read-only access to the US National Science Foundation award database. Search awards by topic, investigator, institution, state, program, size, or date, read them with their abstracts, publications, and project outcomes reports, find the code for an NSF program by name, and total the money for a state, institution, program, or topic. No API key required.",
+    "longDescription": "Read-only access to the US National Science Foundation award database. Search awards by topic, investigator, institution, state, program, award type, size, status, or date, and read them with their abstracts, publications, and project outcomes reports. Total the money for a state, institution, program, or topic, broken down by fiscal year, division, program, and awardee, then query the awards behind the total with SQL. Programs and NSF-wide initiatives can be given by name. No API key required.",
     "developerName": "cyanheads",
     "category": "research",
     "capabilities": [

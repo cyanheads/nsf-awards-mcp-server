@@ -6,7 +6,12 @@
       "@cyanheads/nsf-awards-mcp-server"
     ],
     "env": {
-      "MCP_TRANSPORT_TYPE": "stdio"
-    }
+      "MCP_TRANSPORT_TYPE": "stdio",
+      "CANVAS_PROVIDER_TYPE": "duckdb"
+    },
+    "env_vars": [
+      "NSF_CLAMP_LIMITS",
+      "NSF_DATAFRAME_DROP_ENABLED"
+    ]
   }
 }
