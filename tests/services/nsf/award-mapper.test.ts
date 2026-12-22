@@ -321,6 +321,23 @@ describe('money', () => {
     };
   };
 
+  it('leaves out a line of an impossible year when the others make up the total', () => {
+    // As on award 8920161.
+    const lines = ['FY 550 = $1,250,000.00', 'FY 1991 = $300,000.00', 'FY 1992 = $200,000.00'];
+    expect(money(lines)).toMatchObject({ obligated: 500_000, reported: 500_000 });
+    expect(
+      read(rawAward({ fundsObligated: lines, fundsObligatedAmt: '500000' })).row.money?.years,
+    ).toEqual([
+      { cents: 30_000_000, fiscalYear: 1991 },
+      { cents: 20_000_000, fiscalYear: 1992 },
+    ]);
+    // Otherwise nobody can say what the line stands for.
+    for (const fundsObligatedAmt of ['1750000', ''])
+      expect(
+        read(rawAward({ fundsObligated: lines, fundsObligatedAmt })).row.money,
+      ).toBeUndefined();
+  });
+
   it('uses the raw figure without lines, and splits nothing', () => {
     expect(money([])).toEqual({ obligated: 500_000, reported: 500_000, years: [] });
     expect(money(undefined)).toEqual({ obligated: 500_000, reported: 500_000, years: [] });

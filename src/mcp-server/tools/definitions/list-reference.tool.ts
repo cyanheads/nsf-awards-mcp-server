@@ -132,7 +132,7 @@ const COVERAGE = {
   'Awards before 1990':
     'Few have an abstract, so query can miss them. Some also lack initiative codes or an ALN, and filters on those miss them too.',
   '10,000 matches':
-    "nsf_search_awards serves the first 10,000 matches and nsf_analyze_funding totals at most 9,999 awards. Split a larger set by award_date_from and award_date_to. Past 3,000 matches NSF's count can be off slightly.",
+    "nsf_search_awards serves the first 10,000 matches and nsf_analyze_funding totals at most 9,999 awards. Split a larger set by start_date_from and start_date_to, which every award has. Past 3,000 matches NSF's count can be off slightly.",
   'Reuse and credit':
     'Award data and abstracts are in the public domain. Publications belong to their publishers, so only citations and links are returned. Credit: Courtesy: U.S. National Science Foundation.',
 };

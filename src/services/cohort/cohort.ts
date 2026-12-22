@@ -78,6 +78,19 @@ export class Cohort {
     return this.result?.awardsRead ?? this.rows.size;
   }
 
+  /**
+   * The counts a caller sees. In a district NSF also counts awards to people, which no figure
+   * includes and which must not show even as a number. Until every award is read nobody knows how
+   * many those are, so the total is rounded up.
+   */
+  get shownCounts(): { awardsRead: number; total: number } {
+    const { awardsRead, total } = this;
+    if (this.filters.applied.performance_district === undefined) return { awardsRead, total };
+    if (!this.result) return { awardsRead, total: Math.ceil(total / 250) * 250 };
+    const { leftOutCount } = this.result.breakdowns;
+    return { awardsRead: awardsRead - leftOutCount, total: total - leftOutCount };
+  }
+
   /** Whether NSF's count changed during the read, or differs from the awards it sent. */
   get isOffCount(): boolean {
     return this.hasCountMoved || this.awardsRead !== this.count;

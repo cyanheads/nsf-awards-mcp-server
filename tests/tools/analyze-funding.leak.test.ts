@@ -152,7 +152,13 @@ describe('contact details', () => {
     nsfSends(nsf, [rawAward(), raw]);
     const { everything, isError } = await everythingFrom({ performance_district: 'VT00' });
     expect(isError).toBe(false);
-    expectNone(everything, [...markersOf(raw), 'Vantongeren', '2400009', 'individuals', 'Vermont']);
+    expectNone(everything, [
+      ...markersOf(raw),
+      'Vantongeren',
+      '2400009',
+      '"individuals"',
+      'Vermont',
+    ]);
   });
 
   it('in a field of the wrong type are not logged', async () => {

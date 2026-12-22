@@ -3,7 +3,7 @@
  * @module tests/tools/search-awards.tool.test
  */
 
-import type { z } from '@cyanheads/mcp-ts-core';
+import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
   createMockContext,
@@ -89,12 +89,12 @@ const NEWEST =
 const MINIMUM =
   'NSF stops counting at 10,000 and its counting service gave no better figure, so total is a minimum.';
 const WALL =
-  'NSF serves only the first 10,000 matches. Split the search by award_date_from and award_date_to to reach the rest.';
+  'NSF serves only the first 10,000 matches. Split the search by start_date_from and start_date_to to reach the rest.';
 const PAST_THE_END = 'offset is past the last match; total is still correct.';
 const NO_FACETS =
   "Counts by category are unavailable: NSF's counting service failed or disagreed with the search.";
 const NO_FELLOWS =
-  'Fellowships are left out, because NSF often files them under the home address of the fellow.';
+  'Awards to individuals, such as fellowships, are left out, because NSF often files them under a home address.';
 
 describe('a page', () => {
   it('is 25 awards from the first match, in the order NSF sends them', async () => {
@@ -425,12 +425,40 @@ describe('facets', () => {
   });
 });
 
+describe('a blank from a form', () => {
+  it('is unset in every input', async () => {
+    nsfHolds(nsf, 3);
+    const shape = Object.keys(searchAwardsTool.input.shape).filter((name) => name !== 'aln');
+    const blanks = Object.fromEntries(shape.map((name) => [name, ' ']));
+    const { output } = await search({ ...blanks, aln: '47.050' } as Input);
+    expect(output.applied_filters).toEqual({ aln: '47.050', sort: 'newest', status: 'any' });
+    expect(output.awards).toHaveLength(3);
+    expect(queriesTo(nsf, AWARDS)).toMatchObject([{ offset: '0', rpp: '25' }]);
+  });
+
+  it('leaves what a client is told about the inputs as it was', () => {
+    const { properties, required = [] } = z.toJSONSchema(searchAwardsTool.input, {
+      io: 'input',
+      unrepresentable: 'any',
+    });
+    expect(required).toEqual([]);
+    expect(properties).toMatchObject({
+      facets: { default: false, type: 'boolean' },
+      limit: { default: 25, minimum: 1, type: 'integer' },
+      min_obligated: { minimum: 0, type: 'integer' },
+      offset: { default: 0, minimum: 0, type: 'integer' },
+      programs: { items: { type: 'string' }, type: 'array' },
+      title_only: { type: 'boolean' },
+    });
+  });
+});
+
 describe('performance_district', () => {
   /** An award to a person that is no fellowship, filed at the person's own address. */
   const personal = (id: string) => rawFellow({ id, transType: 'Standard Grant' });
 
   it('asks NSF for no fellowship and counts none, on either route', async () => {
-    nsfHolds(nsf, 6);
+    nsfHolds(nsf, 251);
     nsf.answerAll(REFINE, (request) =>
       Response.json(
         new URL(request.url).searchParams.get('awd_istr_code') === '7'
@@ -441,12 +469,12 @@ describe('performance_district', () => {
             })
           : countsBody({
               awardTypes: [
-                ['0', 6],
+                ['0', 251],
                 ['7', 4],
               ],
-              sizes: [['3', 10]],
+              sizes: [['3', 255]],
               states: [
-                ['VT', 9],
+                ['VT', 254],
                 ['WA', 1],
               ],
             }),
@@ -462,15 +490,17 @@ describe('performance_district', () => {
       { 'perf_inst.perf_st_cong_dist': 'VT00' },
       { awd_istr_code: '7', 'perf_inst.perf_st_cong_dist': 'VT00' },
     ]);
-    expect(output.total).toBe(6);
+    expect(output.total).toBe(251);
     expect(output.facets).toMatchObject({
-      by_award_type: [{ count: 6, key: '0', label: 'Standard Grant' }],
+      by_award_type: [{ count: 251, key: '0', label: 'Standard Grant' }],
       by_state: [
-        { count: 5, key: 'VT', label: 'Vermont' },
+        { count: 250, key: 'VT', label: 'Vermont' },
         { count: 1, key: 'WA', label: 'Washington' },
       ],
     });
-    expect(output.notice).toBe(NO_FELLOWS);
+    expect(output.notice).toContain(
+      `${NO_FELLOWS} total can still count a few of them, so a page can hold fewer awards than limit.`,
+    );
     expect(text).toContain(NO_FELLOWS);
     expect(text).not.toContain('Fellowship Award');
   });
@@ -490,8 +520,95 @@ describe('performance_district', () => {
     expect(output).toMatchObject({ total: 11_000, total_is_lower_bound: false });
   });
 
-  it("drops a person's award of another type and pages past it", async () => {
-    nsfHolds(nsf, 40, {
+  /** Every page of a search, with its position. */
+  async function pagesOf(input: Input) {
+    const pages: { ids: string[]; next?: number; total: number }[] = [];
+    for (let offset: number | undefined = 0; offset !== undefined; ) {
+      const { output } = await search({ ...input, offset });
+      const next = output.next_offset;
+      pages.push({
+        ids: output.awards.map(({ id }) => id),
+        total: output.total,
+        ...(next !== undefined && { next }),
+      });
+      offset = next;
+    }
+    return pages;
+  }
+
+  it('answers for one person as it does for nobody, whatever is asked', async () => {
+    const inputs: Input[] = [{}, { limit: 1 }, { offset: 1 }, { facets: true }];
+    for (const input of inputs) {
+      const ask = () => search({ ...input, performance_district: 'VT00', query: 'coral*' });
+      nsfHolds(nsf, 0);
+      const nobody = await ask();
+      nsfHolds(nsf, 1, { rowAt: () => personal('2400000') });
+      const somebody = await ask();
+      expect(somebody).toEqual(nobody);
+      expect(somebody.output).toMatchObject({ awards: [], total: 0 });
+    }
+    // The counting service would count the person.
+    expect(queriesTo(nsf, REFINE)).toEqual([]);
+  });
+
+  it('leaves no gap where a person was, on any page of up to 250 matches', async () => {
+    nsfHolds(nsf, 250, {
+      rowAt: (position) => (position % 50 === 7 ? personal('2499999') : numberedAward(position)),
+    });
+    const pages = await pagesOf({
+      limit: 100,
+      performance_district: 'WA07',
+      sort: 'award_number',
+    });
+    expect(pages.map(({ ids, next, total }) => [ids.length, next, total])).toEqual([
+      [100, 100, 245],
+      [100, 200, 245],
+      [45, undefined, 245],
+    ]);
+    expect(new Set(pages.flatMap(({ ids }) => ids)).size).toBe(245);
+  });
+
+  it('counts a small set by category without the people in it', async () => {
+    nsfHasNoList();
+    const rows = [
+      rawAward({ fundsObligatedAmt: '50000', id: '2400001' }),
+      rawAward({ fundsObligatedAmt: '50001', id: '2400002', transType: 'Continuing Grant' }),
+      rawAward({
+        awardeeStateCode: '',
+        fundsObligatedAmt: '1000001',
+        id: '2400003',
+        orgCodeDir: '',
+        transType: '',
+      }),
+      personal('2400004'),
+    ];
+    nsfHolds(nsf, 4, { rowAt: (position) => rows[position] ?? {} });
+    const { output } = await search({ facets: true, limit: 1, performance_district: 'WA07' });
+    expect(output).toMatchObject({ next_offset: 1, total: 3 });
+    expect(output.facets).toMatchObject({
+      by_award_type: [
+        { count: 1, key: '', label: 'Not given' },
+        { count: 1, key: '0', label: 'Standard Grant' },
+        { count: 1, key: '2', label: 'Continuing Grant' },
+      ],
+      by_directorate: [
+        { count: 2, key: '06000000' },
+        { count: 1, key: '', label: 'Not given' },
+      ],
+      by_size_band: [
+        { count: 1, key: '1' },
+        { count: 1, key: '2' },
+        { count: 1, key: '5' },
+      ],
+      by_state: [
+        { count: 2, key: 'WA', label: 'Washington' },
+        { count: 1, key: '', label: 'Not given' },
+      ],
+    });
+  });
+
+  it("drops a person's award of another type from a large set, and pages past it", async () => {
+    nsfHolds(nsf, 251, {
       rowAt: (position) =>
         position === 1
           ? { ...personal('2400001'), fundsObligatedAmt: 'pending' }
@@ -505,7 +622,7 @@ describe('performance_district', () => {
     expect(output.awards.map(({ id }) => id)).toEqual(['2400000', '2400002']);
     expect(output.next_offset).toBe(3);
     // Not even the notice about its money names it.
-    expect(output.notice).toBe(NO_FELLOWS);
+    expect(output.notice).toMatch(/^Awards to individuals[^:]*limit\.$/);
     expect(text).not.toMatch(/2400001|Vantongeren/);
   });
 
@@ -560,6 +677,10 @@ describe('no match', () => {
     [{ programs: ['CAREER', '9999'] }, CODE],
     [{ awardee_name: 'MIT' }, AWARDEE],
     [{ directorate: 'GEO' }, ORGANIZATION],
+    [
+      { performance_district: 'WY01' },
+      `A state with one district has 00, as in VT00, and an award keeps the district it was filed under. ${NO_FELLOWS}`,
+    ],
     [{ division: '03210000' }, ORGANIZATION],
     [{ award_date_to: '1989-12-31', query: 'coral*' }, OLD],
     [{ award_date_from: '1985-01-01', query: 'coral*' }, OLD],
@@ -951,7 +1072,7 @@ describe('an error', () => {
       message: 'aln takes',
       reason: 'invalid_filter',
       recovery:
-        'Correct the input named in the message. Call nsf_list_reference with topic organizations or award_types for valid codes.',
+        'Correct the input named in the message and call again. nsf_list_reference lists the valid organization codes, award types, and assistance listings.',
     },
     {
       code: JsonRpcErrorCode.ValidationError,

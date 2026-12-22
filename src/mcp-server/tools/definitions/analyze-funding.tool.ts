@@ -26,11 +26,11 @@ import { agreesWith, REACHABLE_MATCHES, sumOfSizes } from '@/services/nsf/match-
 import type { CategoryCounts } from '@/services/nsf/nsf-client.js';
 import { filterLookups, getNsfServices } from '@/services/nsf/nsf-services.js';
 import type { OrganizationList } from '@/services/nsf/organizations.js';
-import { clampLimit, limitInput } from '../clamp-limit.js';
+import { clampLimit, limitInput, offsetInput } from '../clamp-limit.js';
 import {
   dollars,
-  FELLOWSHIPS_LEFT_OUT,
   field,
+  INDIVIDUALS_LEFT_OUT,
   joinFields,
   renderAppliedFilters,
   renderNotice,
@@ -151,14 +151,9 @@ export const analyzeFundingTool = tool(NAME, {
       10,
       'Rows in each of by_division, by_program, by_awardee, and by_state. Default 10; a larger value returns at most 500 and says so.',
     ),
-    top_offset: z
-      .number()
-      .int()
-      .min(0)
-      .default(0)
-      .describe(
-        'Rows to skip in those four lists. Use next_top_offset with the cursor from the previous call.',
-      ),
+    top_offset: offsetInput(
+      'Rows to skip in those four lists. Use next_top_offset with the cursor from the previous call.',
+    ),
     cursor: optionalText(
       'Continues an unfinished count or pages the breakdowns of a finished one. Send it alone or with the same filters. Lasts 30 minutes after its last use.',
     ),
@@ -193,7 +188,7 @@ export const analyzeFundingTool = tool(NAME, {
       code: JsonRpcErrorCode.ValidationError,
       when: '10,000 or more awards match.',
       recovery:
-        'Split the set by award_date_from and award_date_to and add the results, or narrow it with a directorate or state.',
+        'Split the set by start_date_from and start_date_to, which every award has, and add the results, or narrow it with a directorate or state.',
     },
     {
       reason: 'cursor_not_found',
@@ -226,7 +221,7 @@ export const analyzeFundingTool = tool(NAME, {
       code: JsonRpcErrorCode.ValidationError,
       when: "A filter value is malformed, unknown, ambiguous, missing its partner, or sent beside one it can't join.",
       recovery:
-        'Correct the input named in the message. Call nsf_list_reference with topic organizations or award_types for valid codes.',
+        'Correct the input named in the message and call again. nsf_list_reference lists the valid organization codes, award types, and assistance listings.',
     },
     {
       reason: 'unsupported_query',
@@ -389,6 +384,7 @@ export const analyzeFundingTool = tool(NAME, {
         ? await tablesOf(cohort, { isPaging, sent: canvasId, sql }, ctx)
         : undefined;
 
+    const shown = cohort.shownCounts;
     const notice = [
       clamp.notice,
       ...cohort.filters.notices,
@@ -397,9 +393,9 @@ export const analyzeFundingTool = tool(NAME, {
         : [
             arrived === 0 && cohort.hasUnread
               ? "No awards arrived before this call's time ran out. Call nsf_analyze_funding again with this cursor; if that reads none either, wait a few minutes."
-              : `Read ${count(cohort.awardsRead)} of ${count(cohort.total)} awards. Call nsf_analyze_funding again with this cursor; totals come when every award has been read.`,
+              : `Read ${count(shown.awardsRead)} of ${count(shown.total)} awards. Call nsf_analyze_funding again with this cursor; totals come when every award has been read.`,
           ]),
-      cohort.filters.applied.performance_district !== undefined && FELLOWSHIPS_LEFT_OUT,
+      cohort.filters.applied.performance_district !== undefined && INDIVIDUALS_LEFT_OUT,
       figures?.next_top_offset !== undefined &&
         'Call again with this cursor and top_offset to read more rows of each breakdown.',
       tables?.notice,
@@ -410,8 +406,8 @@ export const analyzeFundingTool = tool(NAME, {
 
     return {
       complete: breakdowns !== undefined,
-      cohort_total: cohort.total,
-      awards_read: cohort.awardsRead,
+      cohort_total: shown.total,
+      awards_read: shown.awardsRead,
       cursor: hasMore ? cohort.cursor : undefined,
       ...figures,
       dataset: tables?.dataset,
@@ -498,15 +494,15 @@ function narrowingHint(
   counts: CategoryCounts,
   organizations: OrganizationList,
 ): string | undefined {
-  const directorates = counts.directorate.filter(({ key }) => key !== '');
-  if (directorates.length < 2) return;
-  const list = directorates
+  if (counts.directorate.length < 2) return;
+  const list = counts.directorate
     .toSorted((a, b) => b.count - a.count)
     .map(
-      ({ count: awards, key }) => `${organizations.label(key).split(':', 1)[0]} ${count(awards)}`,
+      ({ count: awards, key }) =>
+        `${key === '' ? 'none given' : organizations.label(key).split(':', 1)[0]} ${count(awards)}`,
     )
     .join(', ');
-  return `${count(sumOfSizes(counts))} awards match and this tool totals at most 9,999. By directorate: ${list}. Split the set by directorate or by award-date window and add the results.`;
+  return `${count(sumOfSizes(counts))} awards match and this tool totals at most 9,999. Split the set by start_date_from and start_date_to, which every award has, and add the results. By directorate: ${list}.`;
 }
 
 // --- SQL tables ----------------------------------------------------------------------------------
@@ -619,7 +615,8 @@ const toYear = ({ awardCount: awards, cents, fiscalYear }: YearTotal) => ({
 
 function finishedNotices(cohort: Cohort, breakdowns: Breakdowns): (string | false)[] {
   const { applied, noMatchHints } = cohort.filters;
-  if (cohort.total === 0) return ['No awards match.', ...noMatchHints];
+  const shown = cohort.shownCounts;
+  if (shown.total === 0) return ['No awards match.', ...noMatchHints];
   const { coFunded, undatedCount, unreadable } = breakdowns;
   return [
     applied.person_last_name !== undefined &&
@@ -632,7 +629,7 @@ function finishedNotices(cohort: Cohort, breakdowns: Breakdowns): (string | fals
       `${count(coFunded.awardCount)} of these awards (${compactDollars(coFunded.cents / 100)}) ${coFunded.awardCount === 1 ? 'is' : 'are'} managed by another program and only co-funded by ${isOneProgram(applied) ? 'this one' : 'the ones in programs'}; by_program shows them.`,
     undatedCount > 0 && `${awards(undatedCount)} missing from by_award_year, having no award date.`,
     cohort.isOffCount &&
-      `NSF's list changed or its count was off while this was read: ${count(cohort.awardsRead)} of ${count(cohort.total)} awards were read.`,
+      `NSF's list changed or its count was off while this was read: ${count(shown.awardsRead)} of ${count(shown.total)} awards were read.`,
   ];
 }
 

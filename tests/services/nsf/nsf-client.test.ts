@@ -561,6 +561,36 @@ describe('counts by category', () => {
     expect(queryOf(nsf.requests[0])).toEqual({ Keyword: 'coral AND reef' });
   });
 
+  it('put awards without a code under an empty key, which NSF leaves out', async () => {
+    nsf.answer(
+      REFINE,
+      refine({
+        amd_amt: [
+          ['1', 6],
+          ['3', 4],
+        ],
+        awd_istr_code: [['0', 7]],
+        'inst.ctry_code': [
+          ['', 1],
+          ['US', 7],
+        ],
+        'inst.st_code': [['WA', 10]],
+        org_code_dir: [],
+      }),
+    );
+    const { awardType, country, directorate, state } = (await succeed(count)) ?? {};
+    expect(awardType).toEqual([
+      { count: 7, key: '0' },
+      { count: 3, key: '' },
+    ]);
+    expect(country).toEqual([
+      { count: 7, key: 'US' },
+      { count: 3, key: '' },
+    ]);
+    expect(directorate).toEqual([{ count: 10, key: '' }]);
+    expect(state).toEqual([{ count: 10, key: 'WA' }]);
+  });
+
   it('put a state that NSF spells in two letter cases under one code', async () => {
     nsf.answer(
       REFINE,
@@ -571,6 +601,7 @@ describe('counts by category', () => {
           ['wa', 1],
           ['', 1],
         ],
+        amd_amt: [['1', 7]],
       }),
     );
     expect((await succeed(count))?.state).toEqual([

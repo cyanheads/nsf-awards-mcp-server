@@ -109,6 +109,14 @@ const awardAnswer = z.object({
   }),
 });
 
+/** How many matching awards carry a code; an empty key is for those without one. */
+interface CodeCount {
+  count: number;
+  key: string;
+}
+
+const totalOf = (buckets: CodeCount[]) => buckets.reduce((sum, { count }) => sum + count, 0);
+
 const bucketList = z
   .array(z.object({ docCount: z.number().int().nonnegative(), key: z.string() }))
   .transform((buckets) => buckets.map(({ docCount, key }) => ({ count: docCount, key })));
@@ -131,13 +139,23 @@ const refineAnswer = z
     awd_istr_code: bucketList,
     amd_amt: bucketList,
   })
-  .transform((answer) => ({
-    awardType: answer.awd_istr_code,
-    country: answer['inst.ctry_code'],
-    directorate: answer.org_code_dir,
-    sizeBand: answer.amd_amt,
-    state: answer['inst.st_code'],
-  }));
+  .transform((answer) => {
+    // Every award has a size, but NSF doesn't count one that lacks a code under that category.
+    const all = totalOf(answer.amd_amt);
+    const complete = (buckets: CodeCount[]) => {
+      const missing = all - totalOf(buckets);
+      if (missing <= 0) return buckets;
+      const blank = buckets.find(({ key }) => key === '')?.count ?? 0;
+      return [...buckets.filter(({ key }) => key !== ''), { count: blank + missing, key: '' }];
+    };
+    return {
+      awardType: complete(answer.awd_istr_code),
+      country: complete(answer['inst.ctry_code']),
+      directorate: complete(answer.org_code_dir),
+      sizeBand: answer.amd_amt,
+      state: complete(answer['inst.st_code']),
+    };
+  });
 
 /** How many matching awards fall under each code of five categories. */
 export type CategoryCounts = z.output<typeof refineAnswer>;

@@ -332,6 +332,16 @@ describe('an award-date window that ends before NSF loaded its records from befo
   });
 });
 
+describe('a notice about symbols', () => {
+  const SYMBOLS = 'NSF ignores + and # in query, so C++ and C# find the same awards as C.';
+  it.each(['C++', 'C# compiler', '"modern C++" OR Rust'])('comes with %s', async (query) => {
+    expect((await accepted({ query })).notices).toEqual([SYMBOLS]);
+  });
+  it.each(['C', 'coral + reef', 'coral-reef'])('does not come with %s', async (query) => {
+    expect((await accepted({ query })).notices).toEqual([]);
+  });
+});
+
 describe('names', () => {
   it.each([
     ['one word', 'Li', '"Li"'],

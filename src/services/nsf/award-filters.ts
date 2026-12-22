@@ -57,8 +57,12 @@ export function optionalChoice<const T extends readonly [string, ...string[]]>(
     .describe(description);
 }
 
-const textList = (description: string) => z.array(z.string()).optional().describe(description);
-const dollars = (description: string) => z.number().int().min(0).optional().describe(description);
+const textList = (description: string) =>
+  z.preprocess(blankAsUnset, z.array(z.string()).optional()).describe(description);
+const dollars = (description: string) =>
+  z.preprocess(blankAsUnset, z.number().int().min(0).optional()).describe(description);
+const flag = (description: string) =>
+  z.preprocess(blankAsUnset, z.boolean().optional()).describe(description);
 
 /**
  * Filters of a set of awards. `status` and `include_co_pi` have no schema default, so a caller that
@@ -68,17 +72,14 @@ export const awardFilterShape = {
   query: optionalText(
     'Words to find in the title or abstract. Words are joined with AND. Use "quoted phrases", * and ? wildcards, OR, NOT, and parentheses. Example: ("machine learning" OR "deep learning") climate. A word matches only as written: microb* finds microbe, microbes, and microbial. Names, places, and award numbers have their own inputs.',
   ),
-  title_only: z.boolean().optional().describe('Match query against titles only.'),
+  title_only: flag('Match query against titles only.'),
   person_last_name: optionalText(
     "Investigator's last name, in full. Matches by name only, so different people can share a result.",
   ),
   person_first_name: optionalText(
     "Investigator's first name as NSF records it, such as Christopher, not Chris. One letter finds every first name that starts with it. Needs person_last_name.",
   ),
-  include_co_pi: z
-    .boolean()
-    .optional()
-    .describe('Also match co-investigators when a person name is given. Default true.'),
+  include_co_pi: flag('Also match co-investigators when a person name is given. Default true.'),
   program_officer: optionalText('Full name of the NSF program officer.'),
   awardee_name: optionalText(
     'Organization that received the award, as a phrase from the name NSF records, such as University of California-Berkeley. Short names such as UC Berkeley and MIT find other organizations or none.',
@@ -91,7 +92,7 @@ export const awardFilterShape = {
     "Two-letter code of the state where the work is done, which can differ from the awardee's state.",
   ),
   performance_district: optionalText(
-    'Congressional district where the work is done, such as WA07. Use 00 for an at-large seat. Leaves out fellowships, which NSF often files under the home address of the fellow.',
+    'Congressional district where the work is done, such as WA07. Use 00 for an at-large seat. Leaves out awards to individuals, such as fellowships, which NSF often files under a home address.',
   ),
   directorate: optionalText('NSF directorate, as an abbreviation (MPS) or 8-digit code.'),
   division: optionalText(
@@ -246,6 +247,9 @@ export async function normalizeFilters(
         noMatchHints: noMatchHints(input, applied, query?.joinsTerms ?? false),
         notices: [
           ...(query?.notices ?? []),
+          ...(/[\p{L}\p{N}][+#]/u.test(query?.sent ?? '')
+            ? ['NSF ignores + and # in query, so C++ and C# find the same awards as C.']
+            : []),
           ...organizations.notices,
           ...programs.notices,
           ...(missesHistorical(applied)
@@ -626,6 +630,10 @@ function noMatchHints(
   if (applied.person_first_name && !initialOf(applied.person_first_name))
     hints.push(
       'person_first_name must be the name NSF records, such as Christopher, not Chris; its first letter alone finds every name that starts with it.',
+    );
+  if (applied.performance_district && !applied.performance_district.endsWith('00'))
+    hints.push(
+      'A state with one district has 00, as in VT00, and an award keeps the district it was filed under.',
     );
   if (applied.directorate || applied.division)
     hints.push('Check the code with nsf_list_reference topic organizations.');

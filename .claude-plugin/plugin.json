@@ -30,6 +30,22 @@
     "stdio",
     "streamable-http"
   ],
+  "userConfig": {
+    "NSF_CLAMP_LIMITS": {
+      "title": "Lower oversized limits",
+      "description": "Lowers a count above its cap and says so. Turn off to reject the call instead.",
+      "type": "boolean",
+      "required": false,
+      "default": true
+    },
+    "NSF_DATAFRAME_DROP_ENABLED": {
+      "title": "Allow dropping SQL tables",
+      "description": "Adds nsf_dataframe_drop, which deletes one SQL table.",
+      "type": "boolean",
+      "required": false,
+      "default": false
+    }
+  },
   "mcpServers": {
     "nsf-awards-mcp-server": {
       "command": "npx",
@@ -39,7 +55,9 @@
       ],
       "env": {
         "MCP_TRANSPORT_TYPE": "stdio",
-        "CANVAS_PROVIDER_TYPE": "duckdb"
+        "CANVAS_PROVIDER_TYPE": "duckdb",
+        "NSF_CLAMP_LIMITS": "${user_config.NSF_CLAMP_LIMITS}",
+        "NSF_DATAFRAME_DROP_ENABLED": "${user_config.NSF_DATAFRAME_DROP_ENABLED}"
       }
     }
   }

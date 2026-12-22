@@ -211,8 +211,8 @@ export class CohortTables {
           obligationsTable,
           record: {
             filters: cohort.filters.applied,
-            cohort_total: cohort.total,
-            awards_read: cohort.awardsRead,
+            cohort_total: cohort.shownCounts.total,
+            awards_read: cohort.shownCounts.awardsRead,
             obligated_total: breakdowns.cents / 100,
             read_at: new Date().toISOString(),
           },

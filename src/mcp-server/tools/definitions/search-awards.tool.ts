@@ -9,18 +9,24 @@ import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import {
   AppliedFiltersSchema,
   awardFilterShape,
+  blankAsUnset,
   normalizeFilters,
   optionalChoice,
 } from '@/services/nsf/award-filters.js';
 import { AwardSummarySchema, isPerson, toSummary } from '@/services/nsf/award-mapper.js';
-import { agreesWith, REACHABLE_MATCHES, sumOfSizes } from '@/services/nsf/match-counts.js';
+import {
+  agreesWith,
+  countRows,
+  REACHABLE_MATCHES,
+  sumOfSizes,
+} from '@/services/nsf/match-counts.js';
 import type { CategoryCounts } from '@/services/nsf/nsf-client.js';
 import { filterLookups, getNsfServices } from '@/services/nsf/nsf-services.js';
 import type { OrganizationList } from '@/services/nsf/organizations.js';
 import { AWARD_TYPE_CODES, COUNTRIES, SIZE_BANDS, STATES } from '@/services/nsf/reference-data.js';
-import { clampLimit, limitInput } from '../clamp-limit.js';
+import { clampLimit, limitInput, offsetInput } from '../clamp-limit.js';
 import {
-  FELLOWSHIPS_LEFT_OUT,
+  INDIVIDUALS_LEFT_OUT,
   renderAppliedFilters,
   renderNotice,
   renderSummary,
@@ -74,15 +80,9 @@ export const searchAwardsTool = tool(NAME, {
       'newest is latest start date first; its pages can repeat or miss an award. award_number is stable, for reading a whole list; awards from before 2000 come last.',
     ),
     facets: z
-      .boolean()
-      .default(false)
+      .preprocess(blankAsUnset, z.boolean().default(false))
       .describe('Also count every match by state, country, directorate, award type, and size.'),
-    offset: z
-      .number()
-      .int()
-      .min(0)
-      .default(0)
-      .describe('Matches to skip. Use next_offset from the previous page.'),
+    offset: offsetInput('Matches to skip. Use next_offset from the previous page.'),
     limit: limitInput(
       25,
       'Awards to return. Default 25; a larger value returns at most 250 and says so.',
@@ -118,7 +118,7 @@ export const searchAwardsTool = tool(NAME, {
       code: JsonRpcErrorCode.ValidationError,
       when: "A filter value is malformed, unknown, ambiguous, missing its partner, or sent beside one it can't join.",
       recovery:
-        'Correct the input named in the message. Call nsf_list_reference with topic organizations or award_types for valid codes.',
+        'Correct the input named in the message and call again. nsf_list_reference lists the valid organization codes, award types, and assistance listings.',
     },
     {
       reason: 'unsupported_query',
@@ -217,6 +217,7 @@ export const searchAwardsTool = tool(NAME, {
     const { applied, noMatchHints, notices, parameters } = result.filters;
     ctx.enrich({ applied_filters: { ...applied, sort } });
 
+    const inDistrict = applied.performance_district !== undefined;
     const isReachable = offset < REACHABLE_MATCHES;
     const awardParameters =
       sort === 'award_number'
@@ -231,32 +232,48 @@ export const searchAwardsTool = tool(NAME, {
         },
         call,
       ),
-      wantsFacets ? client.countCategories(parameters.refine, call) : undefined,
+      wantsFacets && !inDistrict ? client.countCategories(parameters.refine, call) : undefined,
     ]);
+
+    /*
+     * The filter leaves out fellowships, but some people hold an award of another type, and NSF
+     * counts those. In a set small enough to single one out, everything is read and counted here.
+     */
+    const isCountedHere = inDistrict && page.total <= LIMIT_CAP;
+    const everyRow = !isCountedHere
+      ? []
+      : page.rows.length === page.total
+        ? page.rows
+        : (await client.readAwards({ count: page.total, parameters: awardParameters }, call)).rows;
+    const organizationRows = everyRow.filter((row) => !isPerson(row));
+
     const stoppedCounting = page.total >= REACHABLE_MATCHES;
     const counts =
-      stoppedCounting && !wantsFacets
+      earlyCounts ??
+      (!isCountedHere && (stoppedCounting || (wantsFacets && inDistrict))
         ? await client.countCategories(parameters.refine, call)
-        : earlyCounts;
-    const checked = counts && agreesWith(page.total, counts) ? counts : undefined;
-    const total = stoppedCounting && checked ? sumOfSizes(checked) : page.total;
-    const totalIsLowerBound = stoppedCounting && !checked;
+        : undefined);
+    const agreed = counts && agreesWith(page.total, counts) ? counts : undefined;
+    const checked = isCountedHere ? countRows(organizationRows) : agreed;
+    const counted = stoppedCounting && agreed ? sumOfSizes(agreed) : page.total;
+    const total = isCountedHere ? organizationRows.length : counted;
+    const totalIsLowerBound = stoppedCounting && !agreed;
 
-    // The filter already leaves out fellowships; this drops an award of another type to a person.
-    const rows = applied.performance_district
-      ? page.rows.filter((row) => !isPerson(row))
+    const rowsAsSent = isCountedHere
+      ? organizationRows.slice(offset, offset + clamp.limit)
       : page.rows;
-    const position = offset + page.rows.length;
+    const rows = inDistrict ? rowsAsSent.filter((row) => !isPerson(row)) : rowsAsSent;
+    const position = offset + rowsAsSent.length;
     const hasMore = position < total || totalIsLowerBound;
     const nextOffset =
-      hasMore && page.rows.length > 0 && position < REACHABLE_MATCHES ? position : undefined;
+      hasMore && rowsAsSent.length > 0 && position < REACHABLE_MATCHES ? position : undefined;
 
     const all: (string | false | undefined)[] = [
       clamp.notice,
       ...notices,
       ...(total === 0 ? ['No awards match.', ...noMatchHints] : []),
       hasMore && position >= REACHABLE_MATCHES
-        ? 'NSF serves only the first 10,000 matches. Split the search by award_date_from and award_date_to to reach the rest.'
+        ? 'NSF serves only the first 10,000 matches. Split the search by start_date_from and start_date_to to reach the rest.'
         : total > 0 && offset >= total && 'offset is past the last match; total is still correct.',
       nextOffset !== undefined &&
         sort === 'newest' &&
@@ -264,7 +281,10 @@ export const searchAwardsTool = tool(NAME, {
       total > 0 &&
         applied.person_last_name !== undefined &&
         'Matches are by name and can mix different people; compare awardee and field.',
-      applied.performance_district !== undefined && FELLOWSHIPS_LEFT_OUT,
+      inDistrict && INDIVIDUALS_LEFT_OUT,
+      inDistrict &&
+        !isCountedHere &&
+        'total can still count a few of them, so a page can hold fewer awards than limit.',
       unreadableMoneyNotice(rows),
       wantsFacets &&
         !checked &&

@@ -124,8 +124,8 @@ function renderPublication(publication: Publication): string {
 }
 
 /** The notice for any set of awards chosen by `performance_district`. */
-export const FELLOWSHIPS_LEFT_OUT =
-  'Fellowships are left out, because NSF often files them under the home address of the fellow.';
+export const INDIVIDUALS_LEFT_OUT =
+  'Awards to individuals, such as fellowships, are left out, because NSF often files them under a home address.';
 
 /** Names the awards whose money is unknown, or `undefined` when every figure could be read. */
 export function unreadableMoneyNotice(rows: AwardRow[]): string | undefined {

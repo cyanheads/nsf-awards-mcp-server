@@ -21,6 +21,8 @@ const UNNAMED_PERSON = /^(?:individual|travel) award$/i;
 const FORMER = /\s*\(Former\)$/i;
 /** Raw figures round to whole dollars, so fiscal-year lines may exceed them by this much. */
 const ROUNDING_CENTS = 100;
+/** Of the first year NSF had money. */
+const FIRST_FISCAL_YEAR = 1950;
 
 // --- NSF's row -----------------------------------------------------------------------------------
 
@@ -111,6 +113,7 @@ const awardRow = z.object({
   awardeeName: line,
   awardeeCity: line,
   awardeeStateCode: code,
+  awardeeCountryCode: code,
   /** Kept only as whether NSF has one. */
   awardeeAddress: text.transform((value) => value !== undefined),
   ueiNumber: code,
@@ -218,24 +221,34 @@ export function readAwardRow(
 function readMoney(lines: unknown, total: unknown): AwardMoney | string {
   if (!(lines == null || Array.isArray(lines))) return 'fundsObligated';
   const years: AwardMoney['years'] = [];
+  let isMisdated = false;
   for (const entry of lines ?? []) {
     if (entry == null || String(entry).trim() === '') continue;
     const [, year, sign, amount = ''] =
-      /^\s*FY\s*(\d{4})\s*=\s*(-?\$-?)([\d,]+(?:\.\d+)?)\s*$/.exec(String(entry)) ?? [];
+      /^\s*FY\s*(\d{1,4})\s*=\s*(-?\$-?)([\d,]+(?:\.\d+)?)\s*$/.exec(String(entry)) ?? [];
     const cents = parseCents(amount);
     if (year === undefined || sign === undefined || cents === undefined) return 'fundsObligated';
-    years.push({ cents: sign.includes('-') ? -cents : cents, fiscalYear: Number(year) });
+    const fiscalYear = Number(year);
+    if (fiscalYear < FIRST_FISCAL_YEAR) isMisdated = true;
+    else years.push({ cents: sign.includes('-') ? -cents : cents, fiscalYear });
   }
 
   if (!(total == null || typeof total === 'string')) return 'fundsObligatedAmt';
   const reportedCents = total?.trim() ? parseCents(total) : undefined;
   if (total?.trim() && reportedCents === undefined) return 'fundsObligatedAmt';
 
+  const allocated = years.reduce((sum, { cents }) => sum + cents, 0);
+  // Such a line, `FY 550` on one award, is a slip only when the others make up the whole total.
+  if (
+    isMisdated &&
+    (reportedCents === undefined || Math.abs(allocated - reportedCents) > ROUNDING_CENTS)
+  )
+    return 'fundsObligated';
+
   if (years.length === 0)
     return reportedCents === undefined
       ? { years }
       : { obligatedCents: reportedCents, reportedCents, years };
-  const allocated = years.reduce((sum, { cents }) => sum + cents, 0);
   if (reportedCents === undefined) return { obligatedCents: allocated, years };
   return allocated <= reportedCents + ROUNDING_CENTS
     ? { obligatedCents: allocated, reportedCents, years }

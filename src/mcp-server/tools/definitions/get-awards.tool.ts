@@ -6,6 +6,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
+import { blankAsUnset } from '@/services/nsf/award-filters.js';
 import { AWARD_SECTIONS, AwardDetailSchema, toDetail } from '@/services/nsf/award-mapper.js';
 import { getNsfServices } from '@/services/nsf/nsf-services.js';
 import { renderDetail, renderNotice, unreadableMoneyNotice } from '../render-award.js';
@@ -34,8 +35,7 @@ export const getAwardsTool = tool('nsf_get_awards', {
         'Award numbers, such as 1420634. DMR-1420634, NSF 1420634, an nsf.gov award link, and ASST_NON_1420634_049 also work. The first 75 are read; the rest come back in deferred_ids.',
       ),
     include: z
-      .array(z.enum(AWARD_SECTIONS))
-      .default([])
+      .preprocess(blankAsUnset, z.array(z.enum(AWARD_SECTIONS)).default([]))
       .describe(
         "Long sections to add. publications can hold hundreds of citations, so check publication_count first; project_outcomes is the grantee's final public report.",
       ),

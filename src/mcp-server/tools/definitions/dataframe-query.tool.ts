@@ -9,7 +9,7 @@ import { config } from '@cyanheads/mcp-ts-core/config';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline, markdown } from '@cyanheads/mcp-ts-core/utils';
 import { getCohortTables } from '@/services/cohort/cohort-tables.js';
-import { clampLimit, limitInput } from '../clamp-limit.js';
+import { clampLimit, limitInput, offsetInput } from '../clamp-limit.js';
 import { field, renderNotice } from '../render-award.js';
 import { renderTable } from '../render-table.js';
 import { sqlOnly } from '../sql-only.js';
@@ -34,12 +34,7 @@ export const dataframeQueryTool = sqlOnly(
         .describe(
           'One SELECT statement. Example: SELECT awardee, SUM(obligated_amount) AS total FROM awards_k3f9x2 GROUP BY awardee ORDER BY total DESC.',
         ),
-      offset: z
-        .number()
-        .int()
-        .min(0)
-        .default(0)
-        .describe('Result rows to skip. Use next_offset with the same sql.'),
+      offset: offsetInput('Result rows to skip. Use next_offset with the same sql.'),
       limit: limitInput(
         25,
         'Rows to return. Default 25; a larger value returns at most 1,000 and says so.',

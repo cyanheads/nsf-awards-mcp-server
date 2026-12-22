@@ -40,6 +40,8 @@ export interface Breakdowns {
   cents: number;
   /** Awards that only list a program asked for, while another one manages them. */
   coFunded: { awardCount: number; cents: number };
+  /** Awards to people that were dropped before anything was counted. */
+  leftOutCount: number;
   /** Absent without awards. */
   medianCents: number | undefined;
   terminated: { awardCount: number; cents: number };
@@ -69,7 +71,8 @@ export function totaledRows(rows: Iterable<CohortRow>, scope: BreakdownScope): T
 /** Totals and groups `rows`, in an order of its own, so the result doesn't depend on theirs. */
 export function summarize(rows: Iterable<CohortRow>, scope: BreakdownScope): Breakdowns {
   // Newest first, because a group is labeled by its first award and awardees change their names.
-  const inScope = rowsInScope(rows, scope).sort(
+  const all = [...rows];
+  const inScope = rowsInScope(all, scope).sort(
     (a, b) => compare(b.awardDate ?? '', a.awardDate ?? '') || compare(a.id, b.id),
   );
   const awards = inScope.filter(hasMoney).map(({ money, ...row }) => ({
@@ -112,6 +115,7 @@ export function summarize(rows: Iterable<CohortRow>, scope: BreakdownScope): Bre
             ({ managingProgram }) => managingProgram && !scope.programs.has(managingProgram),
           ),
     ),
+    leftOutCount: all.length - inScope.length,
     medianCents: medianOf(awards.map(({ cents }) => cents)),
     terminated: totalOf(awards.filter(({ terminated }) => terminated)),
     unallocatedCents: totalOf(awards.filter(({ years }) => years.length === 0)).cents,

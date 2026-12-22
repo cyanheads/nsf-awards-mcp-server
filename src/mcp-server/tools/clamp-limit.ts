@@ -6,6 +6,7 @@
 import { type Context, z } from '@cyanheads/mcp-ts-core';
 import { createCounter } from '@cyanheads/mcp-ts-core/utils';
 import { getServerConfig } from '@/config/server-config.js';
+import { blankAsUnset } from '@/services/nsf/award-filters.js';
 
 const clamped = createCounter('nsf.limit.clamped', 'Counts lowered to the most a tool returns');
 
@@ -17,7 +18,7 @@ type ClampedLimit = { ok: true; limit: number; notice?: string } | { ok: false; 
  * integer, and reject a bigger count that {@link clampLimit} can serve.
  */
 export function limitInput(defaultValue: number, description: string) {
-  return z
+  const count = z
     .number()
     .min(1)
     .check((context) => {
@@ -30,8 +31,13 @@ export function limitInput(defaultValue: number, description: string) {
         });
     })
     .meta({ type: 'integer' })
-    .default(defaultValue)
-    .describe(description);
+    .default(defaultValue);
+  return z.preprocess(blankAsUnset, count).describe(description);
+}
+
+/** How many rows to skip, 0 when left out or blank. */
+export function offsetInput(description: string) {
+  return z.preprocess(blankAsUnset, z.number().int().min(0).default(0)).describe(description);
 }
 
 /** Lowers `value` to `cap`, or refuses it when `NSF_CLAMP_LIMITS` is `false`. */

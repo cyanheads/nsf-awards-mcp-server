@@ -269,7 +269,7 @@ describe('a notice', () => {
   const DATED =
     'These totals are the whole-life money of awards dated in that window. by_obligation_year covers only those awards, so a fiscal year in it is complete only when the window starts six fiscal years earlier and runs through today.';
   const NO_FELLOWS =
-    'Fellowships are left out, because NSF often files them under the home address of the fellow.';
+    'Awards to individuals, such as fellowships, are left out, because NSF often files them under a home address.';
   const CUT = 'Call again with this cursor and top_offset to read more rows of each breakdown.';
 
   /** The notice, which must also be on the other surface word for word. */
@@ -546,16 +546,36 @@ describe('performance_district', () => {
     ]);
     const { output, text } = await analyze({ performance_district: 'VT00' });
     expect(output).toMatchObject({
+      awards_read: 1,
       awards_totaled: 1,
       by_awardee: { group_count: 1, rows: [{ award_count: 1, key: 'ABCDEFGHJKL1' }] },
+      cohort_total: 1,
       by_state: { group_count: 1, rows: [{ award_count: 1, key: 'WA' }] },
       median_obligated: 500_000,
       obligated_total: 500_000,
       unreadable_awards: [],
     });
     expect(JSON.stringify(output) + text).not.toMatch(
-      /individuals|Awards to individuals|Vermont|Vantongeren|240000[234]/,
+      /"individuals"|Vermont|Vantongeren|240000[234]/,
     );
+  });
+
+  it('answers for one person as it does for nobody', async () => {
+    const paced = nsfSends(nsf, []);
+    const nobody = await analyze({ performance_district: 'VT00' });
+    paced.awards = [rawFellow({ transType: 'Standard Grant' })];
+    const somebody = await analyze({ performance_district: 'VT00' });
+    expect(somebody).toEqual(nobody);
+    expect(somebody.output).toMatchObject({ awards_read: 0, cohort_total: 0 });
+    expect(somebody.output.notice).toContain('No awards match.');
+  });
+
+  it('rounds the total up while awards are still unread', async () => {
+    nsfSends(nsf, rawAwards(150), { msPerRow: 1_000 });
+    const { output, text } = await analyze({ performance_district: 'VT00' });
+    expect(output).toMatchObject({ cohort_total: 250, complete: false });
+    expect(output.notice).toMatch(/^(Read \d+ of 250 awards|No awards arrived)/);
+    expect(text).not.toMatch(/\b150\b/);
   });
 
   it.each<AnalysisInput>([
@@ -572,7 +592,7 @@ describe('performance_district', () => {
 
 describe('10,000 awards or more', () => {
   const FALLBACK =
-    'Split the set by award_date_from and award_date_to and add the results, or narrow it with a directorate or state.';
+    'Split the set by start_date_from and start_date_to, which every award has, and add the results, or narrow it with a directorate or state.';
   const sizes = [
     ['1', 30_000],
     ['3', 6_246],
@@ -607,7 +627,7 @@ describe('10,000 awards or more', () => {
       ),
     );
     expect(await tooLarge()).toBe(
-      '36,246 awards match and this tool totals at most 9,999. By directorate: MPS 8,412, CISE 5,921. Split the set by directorate or by award-date window and add the results.',
+      '36,246 awards match and this tool totals at most 9,999. Split the set by start_date_from and start_date_to, which every award has, and add the results. By directorate: none given 21,913, MPS 8,412, CISE 5,921.',
     );
     expect(queriesTo(nsf, REFINE)).toEqual([{ ActiveAwards: 'true' }]);
   });
@@ -657,7 +677,7 @@ describe('10,000 awards or more', () => {
       );
     });
     expect(await tooLarge({ performance_district: 'WA07' })).toContain(
-      '12,000 awards match and this tool totals at most 9,999. By directorate: MPS 8,000, CISE 4,000.',
+      '12,000 awards match and this tool totals at most 9,999. Split the set by start_date_from and start_date_to, which every award has, and add the results. By directorate: MPS 8,000, CISE 4,000.',
     );
   });
 
@@ -804,7 +824,7 @@ describe('an error', () => {
       message: 'aln takes',
       reason: 'invalid_filter',
       recovery:
-        'Correct the input named in the message. Call nsf_list_reference with topic organizations or award_types for valid codes.',
+        'Correct the input named in the message and call again. nsf_list_reference lists the valid organization codes, award types, and assistance listings.',
     },
     {
       code: JsonRpcErrorCode.ValidationError,
@@ -812,7 +832,7 @@ describe('an error', () => {
       message: 'award_date_from',
       reason: 'invalid_filter',
       recovery:
-        'Correct the input named in the message. Call nsf_list_reference with topic organizations or award_types for valid codes.',
+        'Correct the input named in the message and call again. nsf_list_reference lists the valid organization codes, award types, and assistance listings.',
     },
     {
       code: JsonRpcErrorCode.ValidationError,
