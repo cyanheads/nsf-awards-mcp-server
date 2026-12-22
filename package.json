@@ -1,6 +1,6 @@
 {
   "name": "@cyanheads/nsf-awards-mcp-server",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "mcpName": "io.github.cyanheads/nsf-awards-mcp-server",
   "description": "Search US National Science Foundation awards and total funding by state, institution, or program via MCP. STDIO or Streamable HTTP.",
   "type": "module",

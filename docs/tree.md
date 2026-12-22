@@ -1,6 +1,6 @@
 # nsf-awards-mcp-server - Directory Structure
 
-Generated on: 2026-12-22 18:08:17
+Generated on: 2026-12-22 18:18:11
 
 ```text
 nsf-awards-mcp-server/
@@ -24,6 +24,7 @@ nsf-awards-mcp-server/
 │   ├── extensions.json
 │   └── settings.json
 ├── changelog/
+│   ├── 0.1.x/
 │   └── template.md
 ├── docs/
 │   └── design.md
@@ -268,6 +269,7 @@ nsf-awards-mcp-server/
 ├── biome.json
 ├── bun.lock
 ├── bunfig.toml
+├── CHANGELOG.md
 ├── CLAUDE.md
 ├── devcheck.config.json
 ├── Dockerfile
