@@ -79,7 +79,7 @@ export interface ProgramListing {
 }
 
 /** NSF's list of six-character program elements, or of four-character reference codes. */
-export type ProgramList = 'elements' | 'references';
+type ProgramList = 'elements' | 'references';
 
 /** Sends one GET over an open connection and resolves to the parsed body. */
 type Send = (parameters: NsfParameter[], path?: string) => Promise<unknown>;
@@ -218,20 +218,13 @@ export class NsfClient {
    * keeps `offset + count` within it.
    * @throws an error with one of the five service reasons in `data.reason`.
    */
-  readAwards({ count, offset = 0, parameters }: AwardRequest, call: NsfCall): Promise<AwardPage> {
-    const sent = [
-      ...parameters,
-      { name: 'offset', value: String(offset) },
-      { name: 'rpp', value: String(count) },
-    ];
+  readAwards(request: AwardRequest, call: NsfCall): Promise<AwardPage> {
     const turn = {
       pacer: this.interactive,
       route: AWARDS_ROUTE,
-      timeoutMs: count === 0 ? SMALL_ANSWER_TIMEOUT_MS : CALL_BUDGET_MS,
+      timeoutMs: request.count === 0 ? SMALL_ANSWER_TIMEOUT_MS : CALL_BUDGET_MS,
     };
-    return this.request(turn, call, async (send) =>
-      readAwardPage(await send(sent), sent, call.ctx),
-    );
+    return this.request(turn, call, (send) => fetchAwardPage(send, request, call.ctx));
   }
 
   /**
@@ -249,13 +242,7 @@ export class NsfClient {
     try {
       return await this.request(turn, call, async (send) => {
         const page = open();
-        if (!page) return;
-        const sent = [
-          ...page.parameters,
-          { name: 'offset', value: String(page.offset ?? 0) },
-          { name: 'rpp', value: String(page.count) },
-        ];
-        return readAwardPage(await send(sent), sent, call.ctx);
+        return page && (await fetchAwardPage(send, page, call.ctx));
       });
     } catch (error) {
       if (isShed(error)) return;
@@ -353,7 +340,8 @@ export class NsfClient {
         context,
         { errorBodyLimit: 0, signal },
       ).catch((error: unknown) => {
-        if (isMcpError(error, JsonRpcErrorCode.RateLimited)) rateLimit = error;
+        if (error instanceof McpError && error.code === JsonRpcErrorCode.RateLimited)
+          rateLimit = error;
         throw error;
       });
       return parseJson(await response.text());
@@ -450,10 +438,6 @@ function subtractCounts(all: CategoryCounts, left: CategoryCounts): CategoryCoun
   };
 }
 
-function isMcpError(error: unknown, code: JsonRpcErrorCode): error is McpError {
-  return error instanceof McpError && error.code === code;
-}
-
 /** Whether a pacer turned the request away before it reached NSF. */
 function isShed(error: unknown): boolean {
   return error instanceof McpError && error.data?.reason === 'pacer_shed';
@@ -496,6 +480,20 @@ function parseAs<T>(schema: z.ZodType<T>, body: unknown): T {
   const answer = schema.safeParse(body);
   if (answer.success) return answer.data;
   throw formatChanged('NSF sent an answer in a shape this server does not know.');
+}
+
+/** Asks NSF for awards over an open connection and reads its answer. */
+async function fetchAwardPage(
+  send: Send,
+  { count, offset = 0, parameters }: AwardRequest,
+  ctx: Context,
+): Promise<AwardPage> {
+  const sent = [
+    ...parameters,
+    { name: 'offset', value: String(offset) },
+    { name: 'rpp', value: String(count) },
+  ];
+  return readAwardPage(await send(sent), sent, ctx);
 }
 
 function readAwardPage(body: unknown, sent: NsfParameter[], ctx: Context): AwardPage {

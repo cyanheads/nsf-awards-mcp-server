@@ -16,7 +16,7 @@ type Expression =
   | { type: 'and' | 'or'; operands: Expression[] };
 
 /** The query to send, or why it can't be expressed. */
-export type QueryRewrite =
+type QueryRewrite =
   | {
       ok: true;
       /** Whether some match needs more than one term, so fewer words could find more. */

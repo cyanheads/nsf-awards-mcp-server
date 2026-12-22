@@ -22,6 +22,7 @@ import {
   normalizeFilters,
   optionalText,
 } from '@/services/nsf/award-filters.js';
+import { toDollars } from '@/services/nsf/award-mapper.js';
 import { agreesWith, REACHABLE_MATCHES, sumOfSizes } from '@/services/nsf/match-counts.js';
 import type { CategoryCounts } from '@/services/nsf/nsf-client.js';
 import { filterLookups, getNsfServices } from '@/services/nsf/nsf-services.js';
@@ -582,8 +583,7 @@ function toFigures(breakdowns: Breakdowns, { offset, size }: { offset: number; s
     unreadable_awards: breakdowns.unreadable,
     obligated_total: breakdowns.cents / 100,
     unallocated_amount: breakdowns.unallocatedCents / 100,
-    median_obligated:
-      breakdowns.medianCents === undefined ? undefined : breakdowns.medianCents / 100,
+    median_obligated: toDollars(breakdowns.medianCents),
     terminated: {
       award_count: breakdowns.terminated.awardCount,
       obligated: breakdowns.terminated.cents / 100,

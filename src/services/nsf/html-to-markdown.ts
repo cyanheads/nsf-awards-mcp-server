@@ -55,6 +55,8 @@ type Run =
   | Image;
 
 type TextRun = Extract<Run, { type: 'text' }>;
+/** What a line holds, once the breaks have split a paragraph. */
+type LineRun = Exclude<Run, { type: 'break' }>;
 
 /** One `<a>`; runs of the same link share the object. */
 interface Link {
@@ -312,8 +314,8 @@ function maskRuns(runs: Run[]): Run[] {
   });
 }
 
-function splitLines(runs: Run[]): Exclude<Run, { type: 'break' }>[][] {
-  const lines: Exclude<Run, { type: 'break' }>[][] = [[]];
+function splitLines(runs: Run[]): LineRun[][] {
+  const lines: LineRun[][] = [[]];
   for (const run of runs) {
     if (run.type === 'break') lines.push([]);
     else lines.at(-1)?.push(run);
@@ -322,8 +324,8 @@ function splitLines(runs: Run[]): Exclude<Run, { type: 'break' }>[][] {
 }
 
 /** One line of Markdown. White space collapses across runs, as a browser shows it. */
-function renderLine(runs: Exclude<Run, { type: 'break' }>[]): string {
-  const merged: Exclude<Run, { type: 'break' }>[] = [];
+function renderLine(runs: LineRun[]): string {
+  const merged: LineRun[] = [];
   for (const run of runs) {
     const last = merged.at(-1);
     if (run.type === 'text' && last?.type === 'text' && hasSameFormat(run, last))

@@ -5,10 +5,13 @@
 
 import { escapeMarkdownInline, markdown, markdownLink } from '@cyanheads/mcp-ts-core/utils';
 import type { AppliedFilters } from '@/services/nsf/award-filters.js';
-import type { AwardDetail, AwardRow, AwardSummary } from '@/services/nsf/award-mapper.js';
+import type {
+  AwardDetail,
+  AwardRow,
+  AwardSummary,
+  Publication,
+} from '@/services/nsf/award-mapper.js';
 import { describeProgram } from '@/services/nsf/programs.js';
-
-type Publication = NonNullable<AwardDetail['publications']>[number];
 
 /** Heading and five lines: number and money, people, awardee, program, dates and counts. */
 function renderCommon(award: Omit<AwardSummary, 'abstract_snippet'>): string[] {

@@ -5,12 +5,11 @@
 
 import type { z } from '@cyanheads/mcp-ts-core';
 import { type MockContextOptions, runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { expect } from 'vitest';
 import { analyzeFundingTool } from '@/mcp-server/tools/definitions/analyze-funding.tool.js';
 import type { AppliedFilters } from '@/services/nsf/award-filters.js';
 import { awardsBody, type RawAward, rawAward } from './award-rows.js';
 import { AWARDS, queryOf, succeed, type useFakeNsf } from './fake-nsf.js';
-import { type ToolResult, textOf } from './tool-results.js';
+import { errorOf, successOf, type ToolResult } from './tool-results.js';
 
 export type AnalysisInput = z.input<typeof analyzeFundingTool.input>;
 export type AnalysisOutput = z.output<typeof analyzeFundingTool.output> & {
@@ -25,11 +24,7 @@ export const startAnalysis = (input: AnalysisInput, context: CallContext = {}) =
   runToolContract(analyzeFundingTool, input, { context });
 
 /** Both surfaces of a call that worked. */
-export function readAnalysis(result: ToolResult): { output: AnalysisOutput; text: string } {
-  expect(result.isError, textOf(result)).toBeFalsy();
-  // A client gets JSON, which has no key for an undefined value.
-  return { output: JSON.parse(JSON.stringify(result.structuredContent)), text: textOf(result) };
-}
+export const readAnalysis = (result: ToolResult) => successOf<AnalysisOutput>(result);
 
 /** One call that works, from start to end. */
 export async function analyze(input: AnalysisInput, context?: CallContext) {
@@ -39,11 +34,7 @@ export async function analyze(input: AnalysisInput, context?: CallContext) {
 /** One call that fails, from start to end. */
 export async function analysisFailure(input: AnalysisInput, context?: CallContext) {
   const result = await succeed(() => startAnalysis(input, context));
-  expect(result.isError, textOf(result)).toBe(true);
-  const { error } = result.structuredContent as {
-    error: { code: number; data: Record<string, unknown>; message: string };
-  };
-  return { error, result, text: textOf(result) };
+  return { ...errorOf(result), result };
 }
 
 /** Calls again with the cursor until every award has been read. Resolves to every result. */

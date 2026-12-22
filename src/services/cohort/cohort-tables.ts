@@ -15,6 +15,7 @@ import type {
 import { config } from '@cyanheads/mcp-ts-core/config';
 import { McpError } from '@cyanheads/mcp-ts-core/errors';
 import { AppliedFiltersSchema } from '@/services/nsf/award-filters.js';
+import { toDollars } from '@/services/nsf/award-mapper.js';
 import { type Breakdowns, centsByYear, fiscalYearOf, type TotaledRow } from './breakdowns.js';
 import { CallerSql } from './caller-sql.js';
 import type { Cohort } from './cohort.js';
@@ -64,8 +65,6 @@ type TableRow<Columns> = Record<keyof Columns, boolean | number | string | undef
 /** Stated, because DuckDB would guess a type from the first rows, which can all be `NULL`. */
 const schemaOf = (columns: Record<string, ColumnType>): ColumnSchema[] =>
   Object.entries(columns).map(([name, type]) => ({ name, type }));
-
-const toDollars = (cents: number | undefined) => (cents === undefined ? undefined : cents / 100);
 
 function toAwardRow(award: TotaledRow): TableRow<typeof AWARD_COLUMNS> {
   const { awardDate, awardee, directorate, division, money } = award;

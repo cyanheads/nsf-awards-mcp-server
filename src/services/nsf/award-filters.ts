@@ -191,7 +191,7 @@ export interface NormalizedFilters {
 }
 
 /** Usable filters, or the declared error to throw. A message never repeats a filter's value. */
-export type FilterResult = { ok: true; filters: NormalizedFilters } | FilterFailure;
+type FilterResult = { ok: true; filters: NormalizedFilters } | FilterFailure;
 
 interface FilterFailure {
   /** Sent to the caller beside the message. */
@@ -289,7 +289,7 @@ function checkValues(input: AwardFilterInput, query: string | undefined): Applie
       /^[A-Z0-9]{12}$/,
       '12 letters or digits',
     ),
-    awardee_states: list('awardee_states', input.awardee_states, stateCode),
+    awardee_states: stateCodes('awardee_states', input.awardee_states),
     performance_state:
       input.performance_state && stateCode('performance_state', input.performance_state),
     performance_district: district(input.performance_district),
@@ -468,15 +468,11 @@ function matching(
   throw new Refusal(`${name} takes ${form}.`);
 }
 
-/** Upper-cased, deduplicated members of a list input; a list of blanks is unset. */
-function list(
-  name: string,
-  values: string[] | undefined,
-  read: (name: string, value: string) => string,
-): string[] | undefined {
-  const members = (values ?? []).map((value) => value.trim().toUpperCase()).filter(Boolean);
+/** The deduplicated codes of a list of states; a list of blanks is unset. */
+function stateCodes(name: string, values: string[] = []): string[] | undefined {
+  const members = values.map((value) => value.trim()).filter(Boolean);
   if (members.length === 0) return;
-  return [...new Set(members.map((value) => read(name, value)))];
+  return [...new Set(members.map((value) => stateCode(name, value)))];
 }
 
 function stateCode(name: string, value: string): string {

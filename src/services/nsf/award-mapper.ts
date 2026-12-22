@@ -264,7 +264,9 @@ function parseCents(value: string): number | undefined {
   return sign.includes('-') ? -cents : cents;
 }
 
-const toDollars = (cents: number | undefined) => (cents === undefined ? undefined : cents / 100);
+/** An amount that may be unknown, from the integer cents this server computes in. */
+export const toDollars = (cents: number | undefined) =>
+  cents === undefined ? undefined : cents / 100;
 
 // --- Tool records --------------------------------------------------------------------------------
 
@@ -413,11 +415,11 @@ export const AwardDetailSchema = z.object({
 
 export type AwardSummary = z.infer<typeof AwardSummarySchema>;
 export type AwardDetail = z.infer<typeof AwardDetailSchema>;
-type Publication = z.infer<typeof PublicationSchema>;
+export type Publication = z.infer<typeof PublicationSchema>;
 
 /** Sections of a full record that are long enough to be asked for. */
 export const AWARD_SECTIONS = ['publications', 'project_outcomes'] as const;
-export type AwardSection = (typeof AWARD_SECTIONS)[number];
+type AwardSection = (typeof AWARD_SECTIONS)[number];
 
 /** An award as search lists it. */
 export function toSummary(row: AwardRow): AwardSummary {

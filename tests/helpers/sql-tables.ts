@@ -13,13 +13,13 @@ import {
   type MockContextOptions,
   runToolContract,
 } from '@cyanheads/mcp-ts-core/testing';
-import { afterEach, beforeAll, beforeEach, expect, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, vi } from 'vitest';
 import { analyzeFundingTool } from '@/mcp-server/tools/definitions/analyze-funding.tool.js';
 import { dataframeDescribeTool } from '@/mcp-server/tools/definitions/dataframe-describe.tool.js';
 import { dataframeQueryTool } from '@/mcp-server/tools/definitions/dataframe-query.tool.js';
 import { initCohortTables } from '@/services/cohort/cohort-tables.js';
 import { type AnalysisInput, type AnalysisOutput, readAnalysis } from './analysis.js';
-import { type ToolResult, textOf } from './tool-results.js';
+import { errorOf, successOf, type ToolResult } from './tool-results.js';
 
 /** Taken before a test can replace it with a fake one. */
 const realImmediate = globalThis.setImmediate;
@@ -153,28 +153,12 @@ export const call = <T extends AnyToolDefinition>(
   context?: CallContext,
 ): Promise<ToolResult> => untilSettled(startCall(definition, input, context));
 
-/** Both surfaces of a call that worked. */
-export function read<T extends AnyToolDefinition>(
-  _definition: T,
-  result: ToolResult,
-): { output: z.output<T['output']> & { notice?: string }; text: string } {
-  expect(result.isError, textOf(result)).toBeFalsy();
-  // A client gets JSON, which has no key for an undefined value.
-  return { output: JSON.parse(JSON.stringify(result.structuredContent)), text: textOf(result) };
-}
-
-interface ToolError {
-  code: number;
-  data: Record<string, unknown> & { reason?: string; recovery?: { hint: string } };
-  message: string;
-}
+/** Both surfaces of a call that worked, typed by the tool that made it. */
+export const read = <T extends AnyToolDefinition>(_definition: T, result: ToolResult) =>
+  successOf<z.output<T['output']> & { notice?: string }>(result);
 
 /** Both surfaces of a call that failed. */
-export function readFailure(result: ToolResult): { error: ToolError; text: string } {
-  expect(result.isError, textOf(result)).toBe(true);
-  const { error } = result.structuredContent as { error: ToolError };
-  return { error, text: textOf(result) };
-}
+export const readFailure = (result: ToolResult) => errorOf(result);
 
 /** An analysis from start to end. */
 export async function analyzeWithSql(input: AnalysisInput, context?: CallContext) {
