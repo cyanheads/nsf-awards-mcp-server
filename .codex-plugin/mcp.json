@@ -1,0 +1,12 @@
+{
+  "nsf-awards-mcp-server": {
+    "command": "npx",
+    "args": [
+      "-y",
+      "@cyanheads/nsf-awards-mcp-server"
+    ],
+    "env": {
+      "MCP_TRANSPORT_TYPE": "stdio"
+    }
+  }
+}
