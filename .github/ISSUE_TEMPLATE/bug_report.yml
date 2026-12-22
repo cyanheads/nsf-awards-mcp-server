@@ -21,11 +21,28 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: "Replace the second row. Server: the version from package.json. mcp-ts-core: the installed version, not the ^ range. Runtime: Bun, Node.js, or Cloudflare Workers, with its version. Transport: stdio, HTTP, or Worker. OS is optional."
+      description: "Fill in the second row. Server: the version you run. mcp-ts-core: the installed version, not the ^ range. Runtime: Node.js or Bun, with its version. Transport: stdio or HTTP. SQL: whether CANVAS_PROVIDER_TYPE is duckdb. OS is optional."
       value: |
-        | Server | mcp-ts-core | Runtime | Transport | OS |
-        |---|---|---|---|---|
-        | 0.1.0 | 0.x.y | Bun 1.4.x | stdio | macOS 15.x |
+        | Server | mcp-ts-core | Runtime | Transport | SQL | OS |
+        |---|---|---|---|---|---|
+        |  |  |  |  |  |  |
+    validations:
+      required: true
+
+  - type: dropdown
+    id: tool
+    attributes:
+      label: Tool
+      description: The tool the problem shows up in.
+      options:
+        - nsf_search_awards
+        - nsf_get_awards
+        - nsf_analyze_funding
+        - nsf_dataframe_describe
+        - nsf_dataframe_query
+        - nsf_dataframe_drop
+        - nsf_list_reference
+        - Not specific to one tool
     validations:
       required: true
 
@@ -43,8 +60,8 @@ body:
       label: Steps to reproduce
       description: Exact inputs, tool calls, or sequence of actions to trigger the bug.
       placeholder: |
-        1. Call `tool_name` with input: `{ "key": "value" }`
-        2. Observe error / wrong output
+        1. Call `nsf_search_awards` with input: `{ "query": "permafrost microb*", "start_date_from": "2018-01-01", "start_date_to": "2020-12-31" }`
+        2. Observe the error or the wrong output
     validations:
       required: true
 

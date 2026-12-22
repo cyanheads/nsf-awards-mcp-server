@@ -194,7 +194,7 @@ Every other failure is thrown by the handler with `throw ctx.fail(...)`. Filter 
 | `start_date_from`, `start_date_to` | same | `startDateStart`, `startDateEnd` | same, and see Historical awards below | `Earliest (latest) start date (YYYY-MM-DD).` |
 | `expiration_date_from`, `expiration_date_to` | same | `expDateStart`, `expDateEnd` | same | `Earliest (latest) expiration date (YYYY-MM-DD).` |
 
-**Investigator names.** NSF finds every name that starts with a bare one: `Li` with `Wei` finds Wei Liu and Weilin Li. In double quotes it matches a whole word, which leaves those out and still finds a hyphenated name by either half (226 awards for `"Schultz"`, the 225 of everyone called Schultz and one McVeigh-Schultz, against 236 with Schultze and Schultzhaus). Several quoted words each match alone (`"Van Dyke"` finds 1,536 awards, `Van Dyke` 14), and so do the halves of a hyphenated name, so only a single word is quoted. A first name of one letter, with or without its period, is sent bare to find every name that starts with it.
+**Investigator names.** NSF finds every name that starts with a bare one: `Li` with `Wei` finds Wei Liu and Weilin Li. In double quotes it matches a whole word, which leaves those out and still finds a hyphenated name by either half (226 awards for `"Schultz"`, the 225 of everyone called Schultz and one with a double name, against 236 with Schultze and other longer names). Several quoted words each match alone (`"Van Dyke"` finds 1,536 awards, `Van Dyke` 14), and so do the halves of a hyphenated name, so only a single word is quoted. A first name of one letter, with or without its period, is sent bare to find every name that starts with it.
 
 **Historical awards and award dates.** An award-date window that starts in 1976 or later and covers 2004-04-13 would catch every historical award by the day NSF loaded it, so the award route gets `histAwd=false`. Refine can't filter by that, so it gets a start date of 1976-01-01 or later instead, which leaves in only a few hundred late strays nationwide; where they matter the counts disagree and facets are dropped. A window that starts earlier and reaches that day keeps them, because they belong there. One that starts earlier and ends before that day misses them and says so: `NSF gives no award date for most awards from before 1976, so this window misses them; choose those by start_date_from and start_date_to.`
 
@@ -699,37 +699,6 @@ Tests replace `fetch` with `createFetchMock` and use fake timers. Fixtures are w
 | No canvas | With the variable unset, and with it set but DuckDB failing to load: same totals and breakdowns; dataframe tools absent from `tools/list`; no tool text, notice, or error names them |
 
 The live check, by hand against NSF within a small request budget, covers each tool once, the bundled acronyms on real award rows, the ten award-type names against refine counts, and the outcomes-image host.
-
-## Implementation Order
-
-The tests for each wave are written after it by a separate author, from the Test Plan. A wave is done when `bun run devcheck` passes on its code, and then those tests do.
-
-**Wave 1: read and search.**
-
-1. Config, `reference-data`, `clamp-limit`, `contact-details`.
-2. `query-grammar`, `organizations`, `award-filters`.
-3. `nsf-client`, `html-to-markdown`, `award-mapper`, `render-award`.
-4. `nsf_search_awards`, `nsf_get_awards`; register both in `src/index.ts` with `name`, `title`, `usageReporting`, and `instructions`; delete the echo tool and its tests.
-
-Also needed: the server starts under Node and Bun.
-
-**Wave 2: programs and money.**
-
-1. The `programs` filter in search, then `nsf_list_reference`.
-2. `breakdowns`, `cohort-store`, `cohort-reader`.
-3. `nsf_analyze_funding`, without `canvas_id` and `dataset`.
-
-Also needed: a cohort read in one call and across a cursor gives the same totals.
-
-**Wave 3: SQL.**
-
-1. `@duckdb/node-api`, the SQL gate, `cohort-tables`.
-2. `canvas_id`, `dataset`, and staging in `nsf_analyze_funding`.
-3. The three dataframe tools.
-
-Also needed: SQL totals equal the ones from wave 2, which stay the same with the canvas off.
-
-**Finish.** The published skill, and only then `skills: 'skills'` in `createApp()`, since a missing folder stops startup; environment variables in `server.json`, `manifest.json`, the plugin manifests, `mcp.json`, `.env.example`, and the Dockerfile; README and changelog; `bun run devcheck`, `bun run test`, `bun run rebuild`, and `bun run bundle` followed by a start of the bundle with DuckDB absent; the live check, with its results corrected here.
 
 ## Decisions Log
 

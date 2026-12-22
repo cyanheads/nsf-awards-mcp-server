@@ -32,8 +32,8 @@
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "nsf-awards-mcp-server",
-    "shortDescription": "Search National Science Foundation awards and total the money by state, institution, or program.",
-    "longDescription": "Read-only access to the US National Science Foundation award database. Search awards by topic, investigator, institution, state, program, award type, size, status, or date, and read them with their abstracts, publications, and project outcomes reports. Total the money for a state, institution, program, or topic, broken down by fiscal year, division, program, and awardee, then query the awards behind the total with SQL. Programs and NSF-wide initiatives can be given by name. No API key required.",
+    "shortDescription": "Search US National Science Foundation awards and total funding by state, institution, or program via MCP. STDIO or Streamable HTTP.",
+    "longDescription": "Find out what the US National Science Foundation has funded: which awards cover a topic, who holds them and where, what a program or institution has received, how much NSF committed in each fiscal year, how a total splits by division, program, awardee, and state, and which awards NSF ended early. Full records add abstracts, publications, and project outcomes reports, and SQL regroups the awards behind a total. The database holds funded awards from the 1950s on: it has no declined proposals and does not show money actually spent. The data comes from NSF's public API, this project is independent of NSF, and no API key is required.",
     "developerName": "cyanheads",
     "category": "research",
     "capabilities": [
