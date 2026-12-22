@@ -19,6 +19,8 @@ import {
   call,
   datasetOf,
   describeCanvas,
+  numbers,
+  numbersCanvas,
   query,
   readFailure,
   refusal,
@@ -42,9 +44,6 @@ const GOES_ON =
 
 /** A canvas without tables, for SQL that makes its own rows. */
 const emptyCanvas = async () => (await sql.canvas.acquire(undefined, createMockContext())).canvasId;
-
-/** `count` rows, 0 and up. */
-const numbers = (count: number) => `SELECT range::INTEGER AS n FROM range(${count}) ORDER BY n`;
 
 const AWARDS = [
   rawAward({ id: '2400001', title: 'Kelp forest canopies' }),
@@ -165,18 +164,42 @@ describe('rows', () => {
     expect(json).not.toContain(fence);
   });
 
-  it('come from any form of SELECT, sent as it is', async () => {
+  it('come from any form of SELECT', async () => {
     const { awards_table: awards, canvas_id } = await stageAwards();
-    const provider = vi.spyOn(sql.canvas.getProvider(), 'query');
     const statements = [
       `SELECT id FROM ${awards} ORDER BY id LIMIT 1;`,
       `WITH kelp AS (SELECT id FROM ${awards} WHERE title LIKE 'Kelp%') SELECT * FROM kelp -- mine`,
       `FROM ${awards} SELECT id ORDER BY id LIMIT 1`,
       `(SELECT id FROM ${awards.toUpperCase()} WHERE obligated_amount > 2000)`,
+      `/* "a" */ SELECT id FROM ${awards} WHERE title = 'Kelp forest canopies' ; -- it's; mine`,
+      `SELECT DISTINCT id FROM ${awards} UNION SELECT id FROM ${awards} ORDER BY 1 LIMIT 1`,
     ];
     for (const statement of statements)
       expect(await rowsOf(canvas_id, statement)).toEqual([{ id: '2400001' }]);
-    expect(provider.mock.calls.map(([, sent]) => sent)).toEqual(statements);
+  });
+
+  it('come from the statements that describe a table', async () => {
+    const { canvas_id, obligations_table: obligations } = await stageAwards();
+    const names = ['award_id', 'fiscal_year', 'amount'];
+    for (const verb of ['DESCRIBE', 'SHOW', 'SUMMARIZE']) {
+      const rows = await rowsOf(canvas_id, `${verb} ${obligations}`);
+      expect(rows.map((row) => row.column_name)).toEqual(names);
+    }
+    expect(await rowsOf(canvas_id, `TABLE ${obligations}`)).toHaveLength(3);
+    const pivoted = `PIVOT ${obligations} ON fiscal_year IN (2024, 2025) USING sum(amount)`;
+    expect((await query(canvas_id, pivoted)).output.columns).toEqual(['award_id', '2024', '2025']);
+  });
+
+  it('keep the order of the SQL on every page', async () => {
+    const canvasId = await numbersCanvas(sql);
+    const statement = 'SELECT n % 7 AS a, n FROM numbers ORDER BY a DESC, n';
+    const expected = Array.from({ length: 12_000 }, (_, n) => ({ a: n % 7, n })).sort(
+      (one, other) => other.a - one.a || one.n - other.n,
+    );
+    for (const offset of [0, 999, 4_321, 9_000]) {
+      const { output } = await query(canvasId, statement, { limit: 1_000, offset });
+      expect(output.rows).toEqual(expected.slice(offset, offset + 1_000));
+    }
   });
 });
 
@@ -190,6 +213,13 @@ describe('columns that share a name', () => {
     expect(cellsOf(text)).toEqual([
       ['id', 'id:1', 'id:2'],
       ['1', '2', '3'],
+    ]);
+  });
+
+  it('can have the name of what every object has, or differ in case', async () => {
+    const statement = 'SELECT 1 AS constructor, 2 AS constructor, 3 AS a, 4 AS "A"';
+    expect(await rowsOf(await emptyCanvas(), statement)).toEqual([
+      { A: 4, a: 3, constructor: 1, 'constructor:1': 2 },
     ]);
   });
 
@@ -211,7 +241,6 @@ describe('columns that share a name', () => {
   it.each<[string, string]>([
     ['the number is taken', `SELECT 1 AS id, 2 AS id, 3 AS "id:1"`],
     ['no object can have the name', `SELECT 1 AS "__proto__"`],
-    ['every object has a member of that name', `SELECT 1 AS constructor, 2 AS constructor`],
   ])('are refused when %s', async (_case, select) => {
     const { error, text } = await refusal(await emptyCanvas(), select);
     const recovery = 'Give every column of the SELECT its own name with AS.';
@@ -226,7 +255,7 @@ describe('columns that share a name', () => {
 
 describe('a page', () => {
   it('has 25 rows by default and says where the next one starts', async () => {
-    const canvasId = await emptyCanvas();
+    const canvasId = await numbersCanvas(sql);
     const pages = [await query(canvasId, numbers(60))];
     for (let last = pages[0]; last?.output.next_offset !== undefined; last = pages.at(-1))
       pages.push(await query(canvasId, numbers(60), { offset: last.output.next_offset }));
@@ -244,7 +273,7 @@ describe('a page', () => {
   });
 
   it('that ends with the last row is the last page', async () => {
-    const canvasId = await emptyCanvas();
+    const canvasId = await numbersCanvas(sql);
     const whole = await query(canvasId, numbers(10), { limit: 10 });
     expect(whole.output.rows).toHaveLength(10);
     expect(whole.output).not.toHaveProperty('next_offset');
@@ -254,13 +283,14 @@ describe('a page', () => {
   });
 
   it('respects a LIMIT of the SQL', async () => {
-    const { output } = await query(await emptyCanvas(), `${numbers(100)} LIMIT 30`, { offset: 25 });
+    const canvasId = await numbersCanvas(sql);
+    const { output } = await query(canvasId, `${numbers(100)} LIMIT 30`, { offset: 25 });
     expect(output.rows).toEqual([25, 26, 27, 28, 29].map((n) => ({ n })));
     expect(output).not.toHaveProperty('next_offset');
   });
 
   it.each([1_001, 1e20])('of %d rows is cut to 1,000, with a notice', async (limit) => {
-    const { output, text } = await query(await emptyCanvas(), numbers(2_500), { limit });
+    const { output, text } = await query(await numbersCanvas(sql), numbers(2_500), { limit });
     expect(output.rows).toHaveLength(1_000);
     expect(output.next_offset).toBe(1_000);
     const notice = `limit ${limit} was reduced to 1,000, the most one call returns.`;
@@ -285,7 +315,7 @@ describe('a page', () => {
     [1_011, 5_000, 'offset 5000 is past the end, because the query returns 1,011 rows.'],
     [1, 1, 'offset 1 is past the end, because the query returns 1 row.'],
   ])('of %i rows from offset %i is past the end', async (count, offset, notice) => {
-    const { output, text } = await query(await emptyCanvas(), numbers(count), { offset });
+    const { output, text } = await query(await numbersCanvas(sql), numbers(count), { offset });
     expect(output).toEqual({ columns: ['n'], notice, rows: [] });
     expect(unescapeMarkdown(text)).toContain(notice);
   });
@@ -314,7 +344,7 @@ describe('row 10,000', () => {
     ['is followed by nothing, although there is more', 12_000, { offset: 10_000 }, [], true],
     ['is followed by nothing far past it', 12_000, { offset: 500_000 }, [], true],
   ])('%s', async (_case, count, page, rows, goesOn) => {
-    const { output, text } = await query(await emptyCanvas(), numbers(count), page);
+    const { output, text } = await query(await numbersCanvas(sql), numbers(count), page);
     expect(output.rows).toEqual(rows.map((n) => ({ n })));
     expect(output).not.toHaveProperty('next_offset');
     if (!goesOn) return expect(output).not.toHaveProperty('notice');
@@ -324,19 +354,19 @@ describe('row 10,000', () => {
 
   it('is not named before a page gets there', async () => {
     const page = { limit: 1_000, offset: 8_999 };
-    const { output } = await query(await emptyCanvas(), numbers(12_000), page);
+    const { output } = await query(await numbersCanvas(sql), numbers(12_000), page);
     expect(output.next_offset).toBe(9_999);
     expect(output).not.toHaveProperty('notice');
   });
 
   it('is no limit to SQL that pages by itself, as the notice says', async () => {
     const later = `${numbers(12_000)} LIMIT 2 OFFSET 11998`;
-    expect(await rowsOf(await emptyCanvas(), later)).toEqual([{ n: 11_998 }, { n: 11_999 }]);
+    expect(await rowsOf(await numbersCanvas(sql), later)).toEqual([{ n: 11_998 }, { n: 11_999 }]);
   });
 
   it('and a limit that was cut are told in one notice', async () => {
     const page = { limit: 1_001, offset: 9_500 };
-    const { output } = await query(await emptyCanvas(), numbers(12_000), page);
+    const { output } = await query(await numbersCanvas(sql), numbers(12_000), page);
     expect(output.rows).toHaveLength(500);
     expect(output.notice).toBe(
       `limit 1001 was reduced to 1,000, the most one call returns. ${GOES_ON}`,
@@ -480,6 +510,8 @@ describe('a refusal', () => {
       `SELECT CAST(title AS INTEGER) FROM ${awards} WHERE id = '2400002'`,
     );
     expect(error.message).toContain("'Tidal marsh sediments'");
+    // The engine runs the SQL inside a statement of the server, which the caller never sent.
+    expect(text + JSON.stringify(error)).not.toMatch(/query\(|LINE \d/);
     for (const value of VALUES.filter((value) => !value.startsWith('Tidal') && value !== '2400002'))
       expect(text).not.toContain(value);
   });
@@ -531,10 +563,24 @@ describe('a refusal', () => {
         JsonRpcErrorCode.Timeout,
         'Filter or aggregate before joining so the query reads fewer rows, then run it again.',
       ],
+      [
+        'sql_busy',
+        JsonRpcErrorCode.ServiceUnavailable,
+        'Wait a few seconds, then send the same query again.',
+      ],
+      [
+        'result_too_large',
+        ValidationError,
+        'Select fewer columns, lower limit, or shorten long values with left(column, 200), then run it again.',
+      ],
       ['non_select_statement', ValidationError, SELECT_ONLY],
       ['multi_statement', ValidationError, SELECT_ONLY],
       ['sql_read_only', ValidationError, SELECT_ONLY],
-      ['denied_function', ValidationError, SELECT_ONLY],
+      [
+        'denied_function',
+        ValidationError,
+        'Leave out the function the message names. To list years or other values, write them out, as in unnest([2023, 2024, 2025]).',
+      ],
       ['denied_function_in_plan', ValidationError, SELECT_ONLY],
       ['plan_operator_not_allowed', ValidationError, SELECT_ONLY],
       [
@@ -589,9 +635,9 @@ describe('a canvas', () => {
 });
 
 describe('a query without end', () => {
-  /** Nine trillion pairs. */
+  /** Two trillion rows. */
   const ENDLESS =
-    'SELECT COUNT(*) AS n FROM range(3000000) a, range(3000000) b WHERE a.range % 7 = b.range % 5';
+    'SELECT COUNT(*) AS n FROM numbers a, numbers b, numbers c WHERE (a.n + b.n) % 7 = c.n % 5';
 
   /** Puts the time limit of the next query into the hands of the test. */
   function holdTimeLimit() {
@@ -605,18 +651,22 @@ describe('a query without end', () => {
   async function start(canvasId: string, context?: CallContext) {
     const running = vi.spyOn(sql.canvas.getProvider(), 'query');
     const result = startCall(dataframeQueryTool, { canvas_id: canvasId, sql: ENDLESS }, context);
-    while (running.mock.calls.length === 0) await turn();
+    // The canvas parses it, then describes it, then runs it.
+    while (running.mock.calls.length < 3) await turn();
     for (let turns = 0; turns < 50; turns += 1) await turn();
-    expect(running.mock.settledResults[0]?.type).toBe('incomplete');
-    return { result };
+    expect(running.mock.settledResults[2]?.type).toBe('incomplete');
+    /** What the engine made of it, which comes after the answer to the caller. */
+    const engine = running.mock.results[2]?.value;
+    return { engine, result };
   }
 
   it('is stopped after 30 seconds, and the canvas goes on', async () => {
-    const canvasId = await emptyCanvas();
+    const canvasId = await numbersCanvas(sql);
     const { end, timeout } = holdTimeLimit();
-    const { result } = await start(canvasId);
+    const { engine, result } = await start(canvasId);
     end();
     const { error, text } = readFailure(await untilSettled(result));
+    await expect(engine).rejects.toMatchObject({ data: { reason: 'cancelled' } });
     expect(timeout.mock.calls).toEqual([[30_000]]);
     const recovery =
       'Filter or aggregate before joining so the query reads fewer rows, then run it again.';
@@ -632,11 +682,12 @@ describe('a query without end', () => {
   });
 
   it('is stopped when its caller leaves, which is no timeout', async () => {
-    const canvasId = await emptyCanvas();
+    const canvasId = await numbersCanvas(sql);
     const leaving = new AbortController();
-    const { result } = await start(canvasId, { signal: leaving.signal });
+    const { engine, result } = await start(canvasId, { signal: leaving.signal });
     leaving.abort();
     const { error } = readFailure(await untilSettled(result));
+    await expect(engine).rejects.toMatchObject({ data: { reason: 'cancelled' } });
     expect(error.code).toBe(JsonRpcErrorCode.RequestCancelled);
     expect(error.message).not.toContain('30 seconds');
     expect(await rowsOf(canvasId, 'SELECT 1 AS n')).toEqual([{ n: 1 }]);

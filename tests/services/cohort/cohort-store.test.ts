@@ -3,7 +3,7 @@
  * @module tests/services/cohort/cohort-store.test
  */
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Cohort } from '@/services/cohort/cohort.js';
 import { CohortStore } from '@/services/cohort/cohort-store.js';
 import { cohortOf } from '../../helpers/cohorts.js';
@@ -88,17 +88,75 @@ describe('a cursor', () => {
   });
 });
 
-describe('a full store', () => {
-  it('has room for 8 unfinished cohorts and drops the least recently used for another', () => {
-    const cohorts = keepMany(8, keepUnfinished);
-    // A look makes the oldest one the most recently used.
-    now += 1_000;
-    expect(find(cohorts[0]!)).toBe(cohorts[0]);
-    const ninth = keepUnfinished();
-    const found = [...cohorts, ninth].map((cohort) => find(cohort) === cohort);
-    expect(found).toEqual([true, false, true, true, true, true, true, true, true]);
+/** An unfinished cohort that holds `rows` awards. */
+function holding(rows: number): Cohort {
+  const cohort = cohortOf(9_999);
+  vi.spyOn(cohort, 'awardsRead', 'get').mockReturnValue(rows);
+  return cohort;
+}
+const keepHolding = (rows: number) => keep(holding(rows));
+const isKept = (cohort: Cohort) => find(cohort) === cohort;
+
+describe('unfinished cohorts', () => {
+  it('stay while they hold 80,000 rows in all, then the least recently used goes', () => {
+    const cohorts = keepMany(8, () => keepHolding(9_999));
+    expect(cohorts.map(isKept)).toEqual(cohorts.map(() => true));
+    // The looks above were in order, and this one makes the first the most recently used.
+    expect(isKept(cohorts[0]!)).toBe(true);
+    const ninth = keepHolding(9_999);
+    expect([...cohorts, ninth].map(isKept)).toEqual([true, false, ...Array(7).fill(true)]);
   });
 
+  it('are not counted by number', () => {
+    const half = keepHolding(5_000);
+    keepMany(60, () => keepHolding(200));
+    keepMany(300, keepUnfinished);
+    expect(isKept(half)).toBe(true);
+  });
+
+  it('that hold nothing go first, however recently used', () => {
+    const full = keepMany(7, () => keepHolding(9_999));
+    const empty = keepMany(3, keepUnfinished);
+    // 193 rows too many, where one without rows counts for 100.
+    const next = keepHolding(9_900);
+    expect(empty.map(isKept)).toEqual([false, false, true]);
+    expect([...full, next].map(isKept)).toEqual(Array(8).fill(true));
+  });
+
+  it('that hold nothing never push out one that holds rows', () => {
+    const full = keepMany(8, () => keepHolding(9_999));
+    const empty = keepMany(50, keepUnfinished);
+    expect(full.map(isKept)).toEqual(Array(8).fill(true));
+    // Nor do they pile up.
+    expect(empty.filter(isKept)).toEqual([empty.at(-1)]);
+  });
+
+  it('go in turn until there is room', () => {
+    const small = keepMany(10, () => keepHolding(1_000));
+    keepMany(7, () => keepHolding(9_999));
+    const large = keepHolding(9_999);
+    // 89,992 rows are 9,992 too many.
+    expect(small.map(isKept)).toEqual(Array(10).fill(false));
+    expect(isKept(large)).toBe(true);
+  });
+
+  it('stay while a call reads them, and the next in line goes', () => {
+    const cohorts = keepMany(8, () => keepHolding(9_999));
+    cohorts[0]!.readers = 1;
+    cohorts[1]!.readers = 2;
+    keepHolding(9_999);
+    expect(cohorts.slice(0, 4).map(isKept)).toEqual([true, true, false, true]);
+  });
+
+  it('all stay when every other one is being read', () => {
+    const cohorts = keepMany(8, () => keepHolding(9_999));
+    for (const cohort of cohorts) cohort.readers = 1;
+    const ninth = keepHolding(9_999);
+    expect([...cohorts, ninth].map(isKept)).toEqual(Array(9).fill(true));
+  });
+});
+
+describe('a full store', () => {
   it('has room for 64 finished ones', () => {
     const cohorts = keepMany(64, keepFinished);
     for (const cohort of cohorts) expect(find(cohort)).toBe(cohort);
@@ -120,26 +178,6 @@ describe('a full store', () => {
     keep(cohorts[7]!);
     keepUnfinished();
     for (const cohort of cohorts) expect(find(cohort)).toBe(cohort);
-  });
-
-  it('drops none that a call is reading, but the next in line', () => {
-    const cohorts = keepMany(8, keepUnfinished);
-    cohorts[0]!.readers = 1;
-    cohorts[1]!.readers = 2;
-    keepUnfinished();
-    expect(cohorts.slice(0, 4).map((cohort) => find(cohort) === cohort)).toEqual([
-      true,
-      true,
-      false,
-      true,
-    ]);
-  });
-
-  it('drops none at all when every other one is being read', () => {
-    const cohorts = keepMany(8, keepUnfinished);
-    for (const cohort of cohorts) cohort.readers = 1;
-    const ninth = keepUnfinished();
-    for (const cohort of [...cohorts, ninth]) expect(find(cohort)).toBe(cohort);
   });
 
   it('makes room for expired cohorts first', () => {

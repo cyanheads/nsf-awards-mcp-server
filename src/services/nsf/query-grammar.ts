@@ -32,10 +32,11 @@ export type QueryRewrite =
     };
 
 const MAX_ALTERNATIVES = 32;
-const MAX_LENGTH = 1_500;
+/** Most characters of a query, as given and as sent. */
+export const MAX_QUERY_LENGTH = 1_500;
 const MISSING_TERM =
   'query is missing a word to search. Put a word on each side of AND and OR, after NOT, and inside parentheses.';
-const TOO_LONG = `query is longer than ${MAX_LENGTH.toLocaleString('en-US')} characters once written out for NSF. Use fewer words or fewer alternatives.`;
+const TOO_LONG = `query is longer than ${MAX_QUERY_LENGTH.toLocaleString('en-US')} characters once written out for NSF. Use fewer words or fewer alternatives.`;
 const TOO_MANY = `query expands to more than ${MAX_ALTERNATIVES} alternatives. Use fewer OR terms inside parentheses.`;
 const UNBALANCED_PARENTHESIS = 'query has a parenthesis without its partner. Close or remove it.';
 
@@ -56,12 +57,12 @@ class Refusal extends Error {
 /** Parses `query` with ordinary Boolean meaning and writes the equivalent NSF query. */
 export function rewriteQuery(query: string): QueryRewrite {
   try {
-    if (query.length > MAX_LENGTH) throw new Refusal(TOO_LONG);
+    if (query.length > MAX_QUERY_LENGTH) throw new Refusal(TOO_LONG);
     const tokens = tokenize(query);
     const alternatives = expand(parse(tokens), false);
     checkExclusions(alternatives);
     const sent = emit(alternatives);
-    if (sent.length > MAX_LENGTH) throw new Refusal(TOO_LONG);
+    if (sent.length > MAX_QUERY_LENGTH) throw new Refusal(TOO_LONG);
     return {
       ok: true,
       joinsTerms: alternatives.some(({ include }) => include.length > 1),

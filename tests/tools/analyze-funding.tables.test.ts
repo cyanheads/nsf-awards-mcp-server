@@ -611,16 +611,30 @@ describe('a staging that fails', () => {
     ]);
   });
 
-  it('because the server is full says so, and a canvas in hand still takes the set', async () => {
+  it('because the server is full says so', async () => {
     await sql.restart({ CANVAS_MAX_CANVASES_PER_TENANT: 1 });
     nsfSends(nsf, LEDGER);
-    const kept = datasetOf((await analyzeWithSql(FILTERS)).output);
+    // Not made by an analysis, so none can take its place.
+    await sql.canvas.acquire(undefined, createMockContext());
     const { output } = await analyzeWithSql(FILTERS);
     expect(cents(output.obligated_total)).toBe(85_300_005);
     expect(output).not.toHaveProperty('dataset');
     expect(output.notice).toContain(failed('this server holds as many canvases as it allows'));
-    const third = await analyzeWithSql({ ...FILTERS, canvas_id: kept.canvas_id });
-    expect(datasetOf(third.output).canvas_id).toBe(kept.canvas_id);
+  });
+
+  it('never happens for want of room: the canvas used least recently expires', async () => {
+    await sql.restart({ CANVAS_MAX_CANVASES_PER_TENANT: 1 });
+    nsfSends(nsf, LEDGER);
+    const first = datasetOf((await analyzeWithSql(FILTERS)).output);
+    const second = datasetOf((await analyzeWithSql(FILTERS)).output);
+    expect(
+      await rowsOf(second.canvas_id, `SELECT 1 AS n FROM ${second.awards_table} LIMIT 1`),
+    ).toEqual([{ n: 1 }]);
+    const { error } = await refusal(first.canvas_id, 'SELECT 1');
+    expect(error).toMatchObject({
+      data: { reason: 'canvas_not_found' },
+      message: 'This canvas is unknown or has expired.',
+    });
   });
 });
 

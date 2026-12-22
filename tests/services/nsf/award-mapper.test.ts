@@ -13,6 +13,7 @@ import {
   toSummary,
 } from '@/services/nsf/award-mapper.js';
 import { type RawAward, rawAward, rawFellow, rawHistorical } from '../../helpers/award-rows.js';
+import { countSteps } from '../../helpers/count-steps.js';
 import { rawPublication } from '../../helpers/publication-rows.js';
 
 function read(raw: RawAward): { row: AwardRow; unreadableFields: string[] } {
@@ -238,6 +239,16 @@ describe('a full record', () => {
     );
     expect(record.has_project_outcomes).toBe(false);
     expect(record.project_outcomes).toBeUndefined();
+  });
+
+  it('says that there is a report without converting it', async () => {
+    const steps = (paragraphs: number) => {
+      const projectOutComesReport = '<p>Corals recover.</p>'.repeat(paragraphs);
+      const { row } = read(rawAward({ projectOutComesReport }));
+      expect(toSummary(row).has_project_outcomes).toBe(true);
+      return countSteps(() => toSummary(row));
+    };
+    expect(await steps(1_000)).toBe(await steps(1));
   });
 
   it.each([
@@ -757,8 +768,17 @@ describe('a publication', () => {
     'https://example.edu/reefs?to=alindqvist%40example.edu',
     'mailto:alindqvist@example.edu',
     'https://example.edu/reefs?tel=206-555-0100',
+    'https://example.edu/reefs?to=alindqvist%EF%BC%A0example.edu',
   ])('drops the link %s', (srceUri) => {
     expect(publication({ srceUri })?.url).toBeUndefined();
+  });
+
+  it.each([
+    'https://journals.example.edu/reefs/206/555-0100',
+    'https://doi.org/10.5555/206/555-0100',
+    'http://www.example.edu/reefs/221-234%202014.pdf',
+  ])('keeps the link %s, whose digits are no phone number', (srceUri) => {
+    expect(publication({ srceUri })?.url).toBe(srceUri);
   });
 
   it.each(['javascript:alert(1)', 'not a link', '/reefs.pdf'])(

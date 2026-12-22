@@ -123,7 +123,7 @@ A line parses as `FY 2024 = $477,767.00`, with an optional minus sign on either 
 - **Never declared in the row schema:** `piEmail`, `poEmail`, `poPhone`, `awardeePhone`, `awardeeZipCode`, `awardeeDistrict`, `awardeeDistrictCode`, `perfAddress`, `perfZipCode`, `piId`, and publication author-ID codes.
 - **An awardee is a person** (in practice a *fellow*, someone who receives a fellowship in their own name, or a traveler) when `ueiNumber` is blank and any of these holds: `transType` is `Fellowship Award`; `awardeeName` is `Individual Award` or `Travel Award`; `piLastName` appears as a whole word in `awardeeName`; or both `awardeeName` and `awardeeAddress` are blank. A blank address alone proves nothing: of 1,440 awards without one that are not fellowships, nearly all of those with a real name went to organizations. Then `awardee.kind` is `person` and `awardee.city` is withheld. State stays, because state totals need it.
 - **A person's performance site is often their home:** on 417 of 458 fellowships sampled it is the fellow, at the fellow's own city and district. So a person's `performance_site` never has a city or district. Its name and state are returned only when `perfLocation`, with case, accents, punctuation, and spacing ignored, is neither the awardee's name nor NSF's placeholder `Fellowships`; then it is the host institution.
-- **Masking.** Every free-text output (title, abstract, outcomes report, and in a publication the title, authors, journal, year, volume, pages, and `other_identifier`) has email addresses replaced by `[email withheld]` and phone numbers by `[phone withheld]`. Matching reads text as a person would: any white space is a space, any dash a hyphen, and invisible characters are skipped. Email matching covers `[at]` and `(at)`. Phone matching covers `+`-prefixed international numbers and US numbers with an area code in parentheses, two equal separators, or a space and then a hyphen. It leaves DOIs, page ranges before a year (`221-234 2014`), and award numbers alone. In an outcomes report, matching runs on each paragraph's decoded text before Markdown marks are added, so a tag inside an address can't hide it. A publication URL holding either is dropped, and a DOI holding either is reported as a masked `other_identifier`. Snippets are cut after masking.
+- **Masking.** Every free-text output (title, abstract, outcomes report, and in a publication the title, authors, journal, year, volume, pages, and `other_identifier`) has email addresses replaced by `[email withheld]` and phone numbers by `[phone withheld]`. Matching reads text as a person would: any white space is a space, any dash a hyphen, a full-width character its usual form, and invisible characters are skipped. Email matching covers `[at]` and `(at)`, an apostrophe in the name, and `AT` and `DOT` in capitals when the last part is the ending of a domain (`jane AT example DOT edu`), so `STUDIES AT QUANTUM DOT INTERFACES` stays. Phone matching covers `+`-prefixed international numbers and US numbers with an area code in parentheses, two equal separators, or a space and then a hyphen. It also covers `206/555-0100`, `206 - 555 - 0100`, and `206-555 0100`, where both groups must start with 2 to 9, as in every US number, because grants and ranges are written the same way. It leaves DOIs, award numbers, page ranges before a year (`221-234 2014`), and a slash form inside a link alone. The cost of a search grows in step with the text. In an outcomes report, matching runs on each paragraph's decoded text before Markdown marks are added, so a tag inside an address can't hide it. A publication URL holding either is dropped, and a DOI holding either is reported as a masked `other_identifier`. Snippets are cut after masking.
 - **No route in.** There is no filter for city, ZIP, address, or awardee district. A string filter or `query` containing an email address or phone number, by the same matcher, is refused before any request (`unsupported_query` for `query`, `invalid_filter` for the rest), and the error does not repeat the value.
 - **`performance_district` never returns or counts people,** since it would list them by where they live. With it set, NSF is asked for the nine award types other than `Fellowship Award`. That leaves the few people who hold an award of another type (53 of 6,223 awards in one district), which NSF can't filter out, so the server does:
   - *Search, up to 250 matches:* the whole set is read, people are dropped, and `total`, `facets`, the page, and `next_offset` are worked out from the rest. A set holding one person answers exactly like an empty one, whatever other filters are sent.
@@ -200,7 +200,11 @@ Every other failure is thrown by the handler with `throw ctx.fail(...)`. Filter 
 
 Award types and their codes: `Standard Grant` 0, `GAA` 1, `Continuing Grant` 2, `Cooperative Agreement` 3, `Interagency Agreement` 4, `Contract` 5, `Fixed Amount Award` 6, `Fellowship Award` 7, `Contract-BOA/Task Order` 9, `Contract Interagency Agreement` C.
 
-`invalid_filter` covers a bad value, `title_only` without `query`, a first name without a last name, a person's name or `Fellowship Award` with `performance_district`, and an inverted range. It is thrown before any award is asked for, and its message names the input and the accepted form. Double quotes are removed from every filter except `query`. A person's name goes out without them because NSF splits a quoted one into separate words: `"De La Cruz"` matched 1,271 awards and `De La Cruz` matched 9.
+`invalid_filter` covers a bad value, `title_only` without `query`, a first name without a last name, a person's name or `Fellowship Award` with `performance_district`, and an inverted range. It is thrown before any award is asked for, and its message names the input and the accepted form.
+
+**Size.** A text filter takes 300 characters, `query` 1,500, and a list 100 entries of 300 characters each. NSF's longest awardee name in the sampled rows has 63 and its longest program name 35, and there are fewer than 100 states and territories. The size is checked before anything else reads the value, so one that is too long is refused at once: `awardee_name is longer than 300 characters. Shorten it.`, `Entry 2 of programs is longer than 300 characters. Shorten it.`, and `programs has more than 100 entries. Send 100 or fewer.` are `invalid_filter`, and `query is longer than 1,500 characters. Shorten it.` is `unsupported_query`. No description states a limit, because no real value comes near one.
+
+**Double quotes** are removed from every filter except `query`. A person's name goes out without them because NSF splits a quoted one into separate words: `"De La Cruz"` matched 1,271 awards and `De La Cruz` matched 9.
 
 **Resolving organizations.** The list is `/v2/orgNames`, cached 24 hours over a bundled copy (retried hourly after a failure), plus a bundled supplement for codes seen on awards but missing from it: `01150000` and `01020000`, both OPP. A code ending `000000` is a directorate; any other is a division of the directorate with the same first two digits. A division whose third and fourth digits are 20 or higher was created in the 2026 reorganization.
 
@@ -371,7 +375,20 @@ enrichment: { notice? }
 
 **Upstream.** One `/v1/awards.json?id=…&rpp=<count>`, skipped when no id is valid. If NSF returns fewer rows than its own `totalCount`, as it would with pages of 25 enforced, the numbers it left out go to `deferred_ids` with a notice, never to `not_found`.
 
-**Outcomes reports** arrive as HTML from a rich-text editor. `html-to-markdown.ts` walks it with `htmlparser2`: paragraphs, line breaks, lists, bold, italic, links, and images become Markdown; `h1` to `h6` become bold lines; `sub` and `sup` keep their text; comments, `style`, `script`, and `xml` subtrees are dropped. NSF's photo gallery is an `<a original="…-800width.jpg"><img></a>` per image: emit one image with the `original` URL and drop the `photoCount` counter. Relative URLs resolve against `https://www.nsf.gov`, which redirects image paths to `https://porresources.research.gov`. NSF cuts some reports at 4,000 characters, which can leave only Word markup; such a report counts as absent, in `has_project_outcomes` too. `mailto:` and `tel:` links, and any link whose URL holds an email address, keep only their text.
+**Outcomes reports** arrive as HTML from a rich-text editor. `html-to-markdown.ts` walks it with `htmlparser2`: paragraphs, line breaks, lists, bold, italic, links, and images become Markdown; `h1` to `h6` become bold lines; `sub` and `sup` keep their text; comments, `style`, `script`, and `xml` subtrees are dropped. NSF's photo gallery is an `<a original="…-800width.jpg"><img></a>` per image: emit one image with the `original` URL and drop the `photoCount` counter. Relative URLs resolve against `https://www.nsf.gov`, which redirects image paths to `https://porresources.research.gov`. NSF cuts some reports at 4,000 characters, which can leave only Word markup; such a report counts as absent, in `has_project_outcomes` too. `mailto:` and `tel:` links, and any link whose URL holds an email address or phone number, keep only their text.
+
+Text of the report never acts as markup. Each stretch of one format is escaped by itself, and the finished line is checked where stretches meet, so `&lt;<b>/p&gt;</b>` stays text, as do an entity, a list number, and an image divided the same way.
+
+Work and output grow in step with the report, whatever its markup. Four limits see to that, all above what real reports reach (two list levels and 22 open elements in the 707 sampled):
+
+| What | Limit | Past it |
+|:--|:--|:--|
+| Lists inside lists | 10 levels | An item keeps its marker and lines up with the tenth level |
+| Lines of one link | 10 | The text stays, without the link |
+| Images in one gallery link | 1 | An image has its own address |
+| Elements open at once | 256 | The text stays, without the format or link of the deeper elements |
+
+`has_project_outcomes` reads a report only up to its first text or image, by the same rules as the conversion, so the two always agree.
 
 **Notices:** deferred ids → `Read the first 75 numbers; call again with deferred_ids for the rest.` Any `no_such_award` → `Some numbers match no award. NSF lists only funded awards; search by title or awardee with nsf_search_awards.` `publications` or `project_outcomes` asked for and empty on every award → `None of these awards lists publications.` (or `has an outcomes report yet.`). Unreadable money → the search tool's text.
 
@@ -487,11 +504,27 @@ Input: `canvas_id` (`CanvasIdSchema`): `Canvas from an nsf_analyze_funding respo
 | Input | Type | Description (verbatim) |
 |:--|:--|:--|
 | `canvas_id` | `CanvasIdSchema` | `Canvas that holds the tables.` |
-| `sql` | string, min 1 | `One SELECT statement. Example: SELECT awardee, SUM(obligated_amount) AS total FROM awards_k3f9x2 GROUP BY awardee ORDER BY total DESC.` |
+| `sql` | string, 1 to 20,000 characters | `One SELECT statement. Example: SELECT awardee, SUM(obligated_amount) AS total FROM awards_k3f9x2 GROUP BY awardee ORDER BY total DESC.` |
 | `offset` | integer, min 0, default 0 | `Result rows to skip. Use next_offset with the same sql.` |
 | `limit` | integer, min 1, default 25 | `Rows to return. Default 25; a larger value returns at most 1,000 and says so.` |
 
-Output: `{ columns: string[], rows: Record<string, unknown>[], next_offset?: number }`; enrichment `notice?`. The handler calls `instance.query(sql, { rowLimit: offset + limit + 1, signal })`, aborted after 30 s, and slices, so the caller's SQL is never rewritten and the extra row tells whether more exist. The framework refuses a `rowLimit` over `CANVAS_DEFAULT_ROW_LIMIT` (10,000), so that is as far as `offset` reaches. `BIGINT` and `DECIMAL` values are strings, as the framework returns them. A repeated column name gets a number (`id`, `id:1`), which is how DuckDB's client keys the row; names that still clash fail as `invalid_sql` instead of losing a value.
+Output: `{ columns: string[], rows: Record<string, unknown>[], next_offset?: number }`; enrichment `notice?`. `offset` reaches as far as `CANVAS_DEFAULT_ROW_LIMIT` (10,000). `BIGINT` and `DECIMAL` values are strings, as the framework returns them. A repeated column name gets a number (`id`, `id:1`); names that still clash fail as `invalid_sql` instead of losing a value.
+
+**A query runs in three steps,** in `services/cohort/caller-sql.ts`, each through the framework's read-only checks:
+
+| # | Statement | Why |
+|:--|:--|:--|
+| 1 | `SELECT json_serialize_sql('<sql>')` | DuckDB's own parse names every function the SQL calls, however it is quoted, qualified, or nested, and never takes a string, a comment, or an alias for a call. Anything but one SELECT goes to the framework as it is, for its refusal |
+| 2 | `DESCRIBE <sql>` | The names and number of the columns, before any row is computed. Errors in the SQL surface here |
+| 3 | A SELECT around `query('<sql>')`, with `LIMIT` and `OFFSET` for the page and one row more | The row more tells whether others exist. Each row comes with the bytes up to its end, and once they pass 4 MB every value is `NULL`, so a page that is too large never leaves the engine. Measuring and reading are one statement, so what was measured is what is returned |
+
+**Limits:**
+
+- 20,000 characters of SQL, enough for a list of 1,900 award numbers.
+- 4 MB a page, counting names and values as text. 1,000 awards with every column stay well below it.
+- 500 columns. DuckDB takes seconds to plan a page of 1,000.
+- No function that makes a long value or many rows from a count (`repeat`, `range`, `generate_series`, `lpad`, `rpad`, `list_resize`, `array_resize`, `bitstring`, `bitstring_agg`, `json_pretty`, `repeat_row`, `histogram_values`, and `histogram` in place of a table), reduces a list with a lambda (`list_reduce` and its aliases), waits (`sleep_ms`, `pg_sleep`), or runs what a string holds (`query`, `json_serialize_plan`, `json_execute_serialized_sql`, `list_aggregate` and its aliases). DuckDB computes calls on constants while it prepares a statement, when neither the time limit nor a cancelled call can stop it, so they are refused after step 1. `format` and `printf` stay for amounts, with a pattern written out as one string and no width over 9,999.
+- Two queries at a time across all callers, each for 30 s at most. Each holds one of Node's four worker threads, which DNS lookups and the staging of tables need too. Eight more wait up to 20 s in the order they came. DuckDB heeds an interrupt only between steps, so a query can outlast its 30 s: its caller is answered on time, and its turn stays taken until the engine is done.
 
 | Notice when | Text |
 |:--|:--|
@@ -499,13 +532,16 @@ Output: `{ columns: string[], rows: Record<string, unknown>[], next_offset?: num
 | `offset` is past the last row | `offset 5000 is past the end, because the query returns 1,011 rows.` |
 | The result goes on past row 10,000, and this page reaches it | `The result goes on, but offset reaches only its first 10,000 rows. For later ones, put LIMIT and OFFSET in the SQL and leave offset at 0.` |
 
-| Reason (`thrownBy: 'service'` except the first, `cancelled`, whose message names the 30 s, and the last) | Code | When | Recovery (verbatim) |
+| Reason (`thrownBy: 'service'` where only the framework gives it) | Code | When | Recovery (verbatim) |
 |:--|:--|:--|:--|
 | `canvas_not_found` | `NotFound` | Unknown or expired canvas | `Call nsf_analyze_funding to stage awards, then use the canvas_id it returns.` |
 | `missing_table` | `NotFound` | A named table is not on the canvas | `Call nsf_dataframe_describe with this canvas_id to see its tables.` |
 | `invalid_sql`, `sql_parse_error`, `sql_execution_error` | `ValidationError` | The SELECT does not parse, bind, or run | `Call nsf_dataframe_describe for column names and types, then correct the SQL.` |
 | `cancelled` | `Timeout` | The query was still running after 30 s | `Filter or aggregate before joining so the query reads fewer rows, then run it again.` |
-| `non_select_statement`, `multi_statement`, `sql_read_only`, `denied_function`, `denied_function_in_plan`, `plan_operator_not_allowed` | `ValidationError` | Anything but one plain SELECT over staged tables | `Send one SELECT that reads only the tables nsf_dataframe_describe lists.` |
+| `sql_busy` | `ServiceUnavailable`, retryable | No turn within 20 s, or eight queries wait already | `Wait a few seconds, then send the same query again.` |
+| `result_too_large` | `ValidationError` | The page holds over 4 MB, or the SELECT returns over 500 columns; the message gives the size | `Select fewer columns, lower limit, or shorten long values with left(column, 200), then run it again.` |
+| `denied_function` | `ValidationError` | A function under Limits, or one the framework refuses because it reads files, the network, or engine settings; the message names it | `Leave out the function the message names. To list years or other values, write them out, as in unnest([2023, 2024, 2025]).` |
+| `non_select_statement`, `multi_statement`, `sql_read_only`, `denied_function_in_plan`, `plan_operator_not_allowed` | `ValidationError` | Anything but one plain SELECT over staged tables | `Send one SELECT that reads only the tables nsf_dataframe_describe lists.` |
 | `limit_too_large` | `ValidationError` | As in search | `Call again with limit at or below the maximum in the message, then page with next_offset.` |
 
 **`format()`:** a Markdown table with `null` spelled out; JSON in a fence when any value holds a line break. **Size** for full-width award rows: 20 KB structured and 10 KB text at 25; 776 KB and 395 KB at 1,000.
@@ -559,7 +595,7 @@ These are simulated from sampled row sizes, with 1 s for the organization list a
 
 **A page without awards** can mean that NSF's count is too high, which it can be past 3,000, or that NSF failed without saying so. Past the last award read it is the end of the list, and the analysis finishes with the mismatch notice. If awards turn up further on, the range is read again. At the start of the list, before an award already read, or with a count of 0, it fails as `nsf_unavailable` and its range stays unread.
 
-**The cursor** is a random 128-bit token for a record in a process-local `CohortStore`: tenant, normalized filters, unread ranges, pace, rows, and target canvas. Once complete, the rows are dropped and only the breakdowns stay, for `top_offset`. A record lasts 30 minutes after its last use. The store keeps at most 8 unfinished cohorts, each on the order of 10 MB when full, and 64 finished ones, dropping the least recently used that no call is reading.
+**The cursor** is a random 128-bit token for a record in a process-local `CohortStore`: tenant, normalized filters, unread ranges, pace, rows, and target canvas. Once complete, the rows are dropped and only the breakdowns stay, for `top_offset`. A record lasts 30 minutes after its last use. All unfinished cohorts together keep at most 80,000 rows, which is eight full ones at about 14 MB each; one with fewer than 100 rows counts for 100. Past that, those that have read nothing go first, then the least recently used, and one that has read nothing never displaces one with rows. Of finished cohorts the store keeps 64, dropping the least recently used. None goes while a call is reading it.
 
 | Situation | Behavior |
 |:--|:--|
@@ -570,7 +606,7 @@ These are simulated from sampled row sizes, with 1 s for the organization list a
 | Target canvas gone when the read ends | Tables go to a new canvas and the notice says so |
 | Caller cancels | Pages in flight abort, their ranges go back, and the record stays |
 
-**Canvas use.** Tables appear only for complete cohorts, named with a random six-character suffix because registering an existing name would replace it. With no `canvas_id` a new canvas is made when the cohort completes. The call that finishes a cohort stages it, and every other call on its cursor waits for the same tables. Behind a cursor, a caller who leaves doesn't stop the staging, since another call may want the tables; a caller alone with its first call does, and the new canvas is dropped. While the canvas and both tables are there, every page of a finished cursor returns `dataset`; after a drop it says how to stage them anew. `ctx.state` holds the filters and totals `nsf_dataframe_describe` shows, under `cohort/<canvas_id>/<suffix>` for the canvas's maximum life. Each call that returns `dataset` writes them, because `ctx.state` takes nothing from a call whose caller has left. Without them the tables still work.
+**Canvas use.** Tables appear only for complete cohorts, named with a random six-character suffix because registering an existing name would replace it. With no `canvas_id` a new canvas is made when the cohort completes. If the tenant already has as many as `CANVAS_MAX_CANVASES_PER_TENANT` allows (500), the one used least recently is dropped to make room, unless tables are being staged on it, so a new analysis still gets its tables; whoever comes back to the dropped one finds it expired. The call that finishes a cohort stages it, and every other call on its cursor waits for the same tables. Behind a cursor, a caller who leaves doesn't stop the staging, since another call may want the tables; a caller alone with its first call does, and the new canvas is dropped. While the canvas and both tables are there, every page of a finished cursor returns `dataset`; after a drop it says how to stage them anew. `ctx.state` holds the filters and totals `nsf_dataframe_describe` shows, under `cohort/<canvas_id>/<suffix>` for the canvas's maximum life. Each call that returns `dataset` writes them, because `ctx.state` takes nothing from a call whose caller has left. Without them the tables still work.
 
 ## Services
 
@@ -592,6 +628,7 @@ These are simulated from sampled row sizes, with 1 s for the organization list a
 | `services/cohort/cohort-store.ts` | Cursor records, limits, expiry | analyze |
 | `services/cohort/breakdowns.ts` | Pure totals and groups in integer cents | analyze |
 | `services/cohort/cohort-tables.ts` | Canvas accessor, table schemas, staging, cohort metadata | analyze, dataframe tools |
+| `services/cohort/caller-sql.ts` | Runs a caller's SELECT: refused functions, page size, turns, time limit | `nsf_dataframe_query` |
 | `config/sql-gate.ts`, `mcp-server/tools/sql-only.ts` | Whether SQL is on, settled while modules load; disables a dataframe tool when it is off | analyze, dataframe tools, `index.ts` |
 | `mcp-server/tools/render-award.ts`, `render-table.ts`, `clamp-limit.ts` | Shared award and table rendering; clamping | tools |
 
@@ -724,12 +761,15 @@ Also needed: SQL totals equal the ones from wave 2, which stay the same with the
 | `estimated_total` appears only in full records and tables | It is often below the obligated amount after supplements, which misleads in a list |
 | Dataframe tools are unregistered without a canvas | A listed tool that can only fail wastes a call |
 | SQL paging re-runs the query | Tables are small and never change, so a stored result would only add tables and an input |
+| One statement measures a page of SQL results and reads it | A SELECT that calls `random()` can be small when it is measured and huge when it is read |
+| `range` and `generate_series` are refused | DuckDB computes them on constants while it prepares a statement, where no limit reaches. Years can be written out in `unnest([…])` |
 | Two environment variables | Nothing else about NSF's service varies by deployment |
 
 ## Known Limitations
 
 - A cohort holds at most 9,999 awards, and a search reaches 10,000. NSF publishes yearly bulk files that would lift both, but its download links returned access errors when tried.
 - Cursors and canvases live in one process. Several instances need each caller routed to the same one.
+- DuckDB runs inside the server's process, and nothing can stop it while it prepares a statement. SQL that takes very long to prepare holds its turn until it is done, and `CANVAS_DEFAULT_MEMORY_LIMIT_MB` does not cover the memory of that step. A deployment that others can reach should run under a memory limit and restart when it exits.
 - Spending is not here; NSF's outlays are in USAspending.
 - An organization without a UEI whose name holds the investigator's surname, such as a small firm, is treated as a person, so its city is withheld.
 - Masking covers email addresses and phone numbers. A postal address, or ten digits without separators, typed into an abstract would pass through, and a `query` for one word of a postal or email address finds the award whose abstract prints it. The framework's `LOG_TOOL_FAILURE_PAYLOADS`, off by default, would log refused arguments.

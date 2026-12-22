@@ -4,7 +4,7 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { CanvasIdSchema, type QueryResult } from '@cyanheads/mcp-ts-core/canvas';
+import { CanvasIdSchema } from '@cyanheads/mcp-ts-core/canvas';
 import { config } from '@cyanheads/mcp-ts-core/config';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline, markdown } from '@cyanheads/mcp-ts-core/utils';
@@ -16,6 +16,7 @@ import { sqlOnly } from '../sql-only.js';
 
 const NAME = 'nsf_dataframe_query';
 const LIMIT_CAP = 1_000;
+const SQL_CAP = 20_000;
 
 const FIX_THE_SQL = 'Call nsf_dataframe_describe for column names and types, then correct the SQL.';
 const SELECT_ONLY = 'Send one SELECT that reads only the tables nsf_dataframe_describe lists.';
@@ -31,6 +32,10 @@ export const dataframeQueryTool = sqlOnly(
       sql: z
         .string()
         .min(1)
+        .max(
+          SQL_CAP,
+          `Expected at most ${SQL_CAP.toLocaleString('en-US')} characters. Join a staged table instead of listing its values.`,
+        )
         .describe(
           'One SELECT statement. Example: SELECT awardee, SUM(obligated_amount) AS total FROM awards_k3f9x2 GROUP BY awardee ORDER BY total DESC.',
         ),
@@ -99,6 +104,20 @@ export const dataframeQueryTool = sqlOnly(
           'Filter or aggregate before joining so the query reads fewer rows, then run it again.',
       },
       {
+        reason: 'sql_busy',
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        retryable: true,
+        when: 'Two other queries ran and this one got no turn within 20 seconds, or too many were waiting already.',
+        recovery: 'Wait a few seconds, then send the same query again.',
+      },
+      {
+        reason: 'result_too_large',
+        code: JsonRpcErrorCode.ValidationError,
+        when: 'The page holds over 4 MB, or the SELECT returns over 500 columns.',
+        recovery:
+          'Select fewer columns, lower limit, or shorten long values with left(column, 200), then run it again.',
+      },
+      {
         reason: 'non_select_statement',
         code: JsonRpcErrorCode.ValidationError,
         thrownBy: 'service',
@@ -122,9 +141,9 @@ export const dataframeQueryTool = sqlOnly(
       {
         reason: 'denied_function',
         code: JsonRpcErrorCode.ValidationError,
-        thrownBy: 'service',
-        when: 'The SELECT calls a function that reads files, the network, or engine settings.',
-        recovery: SELECT_ONLY,
+        when: 'The SELECT calls a function that reads files, the network, or engine settings, runs SQL held in a string, waits, or makes long values or many rows from a count.',
+        recovery:
+          'Leave out the function the message names. To list years or other values, write them out, as in unnest([2023, 2024, 2025]).',
       },
       {
         reason: 'denied_function_in_plan',
@@ -156,45 +175,34 @@ export const dataframeQueryTool = sqlOnly(
       const canvas = await tables.find(canvasId, ctx);
       if (!canvas) throw ctx.fail('canvas_not_found', 'This canvas is unknown or has expired.');
 
-      const end = offset + clamp.limit;
       const most = config.canvas.defaultRowLimit;
-      const timeUp = AbortSignal.timeout(tables.queryMs);
-      let result: QueryResult;
-      try {
-        // One row more than asked for tells whether there are others.
-        result = await canvas.query(sql, {
-          rowLimit: Math.min(end + 1, most),
-          signal: AbortSignal.any([ctx.signal, timeUp]),
-        });
-      } catch (error) {
-        ctx.signal.throwIfAborted();
-        if (!timeUp.aborted) throw error;
-        throw ctx.fail(
-          'cancelled',
-          `The query was still running after ${tables.queryMs / 1_000} seconds, so it was stopped.`,
-          undefined,
-          { cause: error },
-        );
-      }
+      const start = Math.min(offset, most);
+      const end = Math.min(offset + clamp.limit, most);
+      const page = await tables.callerSql.read(
+        canvas,
+        { size: end - start, sql, start },
+        ctx.signal,
+      );
+      if (!page.ok) throw ctx.fail(page.reason, page.message);
 
-      const columns = rowKeysOf(result.columns);
+      const columns = rowKeysOf(page.columns);
       if (!columns)
         throw ctx.fail('invalid_sql', 'Two result columns share a name, or one cannot be used.', {
           recovery: { hint: 'Give every column of the SELECT its own name with AS.' },
         });
 
-      const { rowCount, truncated = false } = result;
-      const hasMore = rowCount > end;
+      const { hasMore, rowCount } = page;
+      const isAtMost = end === most;
+      const isEmpty = page.rows.length === 0 && !hasMore;
       const notice = [
         clamp.notice,
-        rowCount === 0 &&
+        isEmpty &&
+          !rowCount &&
           'The query ran and returned no rows. Check filter values with SELECT DISTINCT.',
-        rowCount > 0 &&
-          rowCount <= offset &&
-          !truncated &&
+        rowCount &&
           `offset ${offset} is past the end, because the query returns ${count(rowCount)} ${rowCount === 1 ? 'row' : 'rows'}.`,
-        truncated &&
-          !hasMore &&
+        hasMore &&
+          isAtMost &&
           `The result goes on, but offset reaches only its first ${count(most)} rows. For later ones, put LIMIT and OFFSET in the SQL and leave offset at 0.`,
       ]
         .filter(Boolean)
@@ -203,8 +211,10 @@ export const dataframeQueryTool = sqlOnly(
 
       return {
         columns,
-        rows: result.rows.slice(offset, end),
-        next_offset: hasMore ? end : undefined,
+        rows: page.rows.map((row) =>
+          Object.fromEntries(columns.map((column, index) => [column, row[index]])),
+        ),
+        next_offset: hasMore && !isAtMost ? end : undefined,
       };
     },
 
@@ -216,16 +226,15 @@ export const dataframeQueryTool = sqlOnly(
 );
 
 /**
- * The keys DuckDB's client gives the values of a row: a name that repeats gets a number. Undefined
- * when two values would share a key, or one would have none.
+ * The keys of the values of a row: a name that repeats gets a number. Undefined when two values
+ * would share a key, or one would have none.
  */
 function rowKeysOf(names: string[]): string[] | undefined {
   const seen = new Map<string, number>();
   const keys = names.map((name) => {
     const repeats = seen.get(name) ?? 0;
     seen.set(name, repeats + 1);
-    // The client counts names in a plain object, so one such as `constructor` never gets a number.
-    return repeats === 0 || Object.hasOwn(Object.prototype, name) ? name : `${name}:${repeats}`;
+    return repeats === 0 ? name : `${name}:${repeats}`;
   });
   const isUsable = new Set(keys).size === keys.length && !keys.includes('__proto__');
   return isUsable ? keys : undefined;

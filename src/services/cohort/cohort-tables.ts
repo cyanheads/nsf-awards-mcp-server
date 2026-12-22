@@ -16,10 +16,8 @@ import { config } from '@cyanheads/mcp-ts-core/config';
 import { McpError } from '@cyanheads/mcp-ts-core/errors';
 import { AppliedFiltersSchema } from '@/services/nsf/award-filters.js';
 import { type Breakdowns, centsByYear, fiscalYearOf, type TotaledRow } from './breakdowns.js';
+import { CallerSql } from './caller-sql.js';
 import type { Cohort } from './cohort.js';
-
-/** Longest a caller's query may run. */
-const QUERY_MS = 30_000;
 
 // --- Tables --------------------------------------------------------------------------------------
 
@@ -147,25 +145,80 @@ interface StagingSource {
   cohort: Cohort;
 }
 
+/** What is known of a canvas made here. */
+interface MadeCanvas {
+  /** Pairs of tables on their way to it. */
+  stagings: number;
+  tenantId: string | undefined;
+  usedAt: number;
+}
+
 /** Tables of finished cohorts on the framework's canvases. Exists only while SQL is on. */
 export class CohortTables {
-  /** Longest a caller's query may run. */
-  readonly queryMs: number;
+  /** Runs what callers ask of the tables. Staging never waits for it. */
+  readonly callerSql = new CallerSql();
   private readonly canvas: DataCanvas;
+  /** Canvases made here, the least recently used first. Some can have expired since. */
+  private readonly made = new Map<string, MadeCanvas>();
 
-  constructor(canvas: DataCanvas, queryMs: number) {
+  constructor(canvas: DataCanvas) {
     this.canvas = canvas;
-    this.queryMs = queryMs;
   }
 
-  /** A canvas of the caller's tenant, kept alive by the look. `undefined` when it expired. */
+  /**
+   * A canvas of the caller's tenant, kept alive by the look. `undefined` when it expired or made
+   * room for another.
+   */
   async find(canvasId: string, ctx: Context): Promise<CanvasInstance | undefined> {
     try {
-      return await this.canvas.acquire(canvasId, ctx);
+      const canvas = await this.canvas.acquire(canvasId, ctx);
+      const known = this.made.get(canvasId);
+      if (known) this.touch(canvasId, known);
+      return canvas;
     } catch (error) {
       if (reasonOf(error) === 'canvas_not_found') return;
       throw error;
     }
+  }
+
+  /**
+   * A new canvas. While the tenant has as many as the framework allows, its least recently used one
+   * made here goes, but none that tables are being staged on.
+   */
+  private async make(ctx: Context, signal: AbortSignal): Promise<CanvasInstance> {
+    const oldest = Date.now() - config.canvas.ttlMs;
+    for (const [canvasId, { usedAt }] of this.made) {
+      if (usedAt > oldest) break;
+      this.made.delete(canvasId);
+    }
+    for (;;) {
+      try {
+        const canvas = await this.canvas.acquire(undefined, ctx, { signal });
+        this.touch(canvas.canvasId, { stagings: 0, tenantId: ctx.tenantId, usedAt: 0 });
+        return canvas;
+      } catch (error) {
+        if (reasonOf(error) !== 'canvas_capacity_exhausted') throw error;
+        const [unused] =
+          this.made
+            .entries()
+            .find(([, { stagings, tenantId }]) => stagings === 0 && tenantId === ctx.tenantId) ??
+          [];
+        if (unused === undefined) throw error;
+        await this.drop(unused, ctx);
+      }
+    }
+  }
+
+  /** Makes a canvas the most recently used. */
+  private touch(canvasId: string, canvas: MadeCanvas): void {
+    canvas.usedAt = Date.now();
+    this.made.delete(canvasId);
+    this.made.set(canvasId, canvas);
+  }
+
+  private async drop(canvasId: string, ctx: Context): Promise<void> {
+    this.made.delete(canvasId);
+    await this.canvas.drop(canvasId, ctx);
   }
 
   /**
@@ -181,7 +234,9 @@ export class CohortTables {
     try {
       const wanted = cohort.canvasId;
       const kept = wanted === undefined ? undefined : await this.find(wanted, ctx);
-      const instance = kept ?? (await this.canvas.acquire(undefined, ctx, { signal }));
+      const instance = kept ?? (await this.make(ctx, signal));
+      const made = this.made.get(instance.canvasId);
+      if (made) made.stagings += 1;
       // Random, because registering a name that is taken would replace its table.
       const suffix = randomInt(36 ** 6)
         .toString(36)
@@ -198,9 +253,11 @@ export class CohortTables {
           signal,
         });
       } catch (error) {
-        if (instance.isNew) await this.canvas.drop(instance.canvasId, ctx);
+        if (instance.isNew) await this.drop(instance.canvasId, ctx);
         else for (const name of [awardsTable, obligationsTable]) await instance.drop(name);
         throw error;
+      } finally {
+        if (made) made.stagings -= 1;
       }
       return {
         ok: true,
@@ -282,8 +339,8 @@ const reasonOf = (error: unknown) => (error instanceof McpError ? error.data?.re
 let tables: CohortTables | undefined;
 
 /** Turns SQL on with the framework's canvas, or off without one. */
-export function initCohortTables(canvas: DataCanvas | undefined, queryMs = QUERY_MS): void {
-  tables = canvas && new CohortTables(canvas, queryMs);
+export function initCohortTables(canvas: DataCanvas | undefined): void {
+  tables = canvas && new CohortTables(canvas);
 }
 
 /** `undefined` while SQL is off. */

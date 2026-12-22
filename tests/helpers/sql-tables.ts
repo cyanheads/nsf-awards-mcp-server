@@ -212,5 +212,16 @@ export async function rowsOf(canvasId: string, sql: string): Promise<Record<stri
   return (await query(canvasId, sql, { limit: 1_000 })).output.rows;
 }
 
+/** A canvas with a table `numbers`, whose one column `n` holds 0 up to 11,999. */
+export async function numbersCanvas({ canvas }: SqlTables): Promise<string> {
+  const instance = await canvas.acquire(undefined, { ...service, tenantId: 'default' });
+  const rows = Array.from({ length: 12_000 }, (_, n) => ({ n }));
+  await instance.registerTable('numbers', rows, { schema: [{ name: 'n', type: 'INTEGER' }] });
+  return instance.canvasId;
+}
+
+/** `count` rows of that table, 0 and up. */
+export const numbers = (count: number) => `SELECT n FROM numbers WHERE n < ${count} ORDER BY n`;
+
 /** Dollars as a whole number of cents, since a sum of doubles can be off by a hair. */
 export const cents = (dollars: unknown) => Math.round(Number(dollars) * 100);

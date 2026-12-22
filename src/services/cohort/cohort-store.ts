@@ -7,9 +7,13 @@ import type { Cohort } from './cohort.js';
 
 /** How long a cohort stays after its last use. */
 const KEEP_MS = 30 * 60 * 1_000;
-/** An unfinished cohort holds its rows, on the order of 10 MB when full. */
-const MOST_UNFINISHED = 8;
+/** Rows that all unfinished cohorts hold together: eight full ones, at about 14 MB each. */
+const MOST_ROWS = 80_000;
+/** What a cohort counts for at least, since one without rows takes some memory too. */
+const LEAST_ROWS = 100;
 const MOST_FINISHED = 64;
+
+const rowsOf = ({ awardsRead }: Cohort) => Math.max(awardsRead, LEAST_ROWS);
 
 /** Cohorts by cursor, in the memory of this process. */
 export class CohortStore {
@@ -31,8 +35,9 @@ export class CohortStore {
   }
 
   /**
-   * Keeps a cohort for 30 minutes from now. To make room, the least recently used one of its kind
-   * that no call is reading goes, and never this one.
+   * Keeps a cohort for 30 minutes from now. To make room, the least recently used of its kind go,
+   * but none that a call is reading, and never this one. Of the unfinished, those that have read
+   * nothing go first, and one that has read nothing displaces no other kind.
    */
   keep(cohort: Cohort): void {
     this.dropExpired();
@@ -40,9 +45,21 @@ export class CohortStore {
     const alike = [...this.kept.values()]
       .map((kept) => kept.cohort)
       .filter(({ isFinished }) => isFinished === cohort.isFinished);
-    const surplus = alike.length - (cohort.isFinished ? MOST_FINISHED : MOST_UNFINISHED);
     const idle = alike.filter((other) => other !== cohort && other.readers === 0);
-    for (const { cursor } of idle.slice(0, Math.max(surplus, 0))) this.kept.delete(cursor);
+    if (cohort.isFinished) {
+      const surplus = Math.max(alike.length - MOST_FINISHED, 0);
+      for (const { cursor } of idle.slice(0, surplus)) this.kept.delete(cursor);
+      return;
+    }
+
+    let surplus = alike.reduce((sum, other) => sum + rowsOf(other), 0) - MOST_ROWS;
+    const candidates = idle.filter(({ awardsRead }) => awardsRead === 0);
+    if (cohort.awardsRead > 0) candidates.push(...idle.filter(({ awardsRead }) => awardsRead > 0));
+    for (const other of candidates) {
+      if (surplus <= 0) return;
+      this.kept.delete(other.cursor);
+      surplus -= rowsOf(other);
+    }
   }
 
   private touch(cohort: Cohort): void {

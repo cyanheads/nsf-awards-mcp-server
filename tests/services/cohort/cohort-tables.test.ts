@@ -439,16 +439,18 @@ describe('a staging that fails', () => {
     expect(JSON.stringify(calls)).not.toMatch(/zyxRow|Lindqvist|append/);
   });
 
-  it('for want of room says so', async () => {
+  it('for want of room, while the only canvas is being filled, says so', async () => {
     await sql.restart({ CANVAS_MAX_CANVASES_PER_TENANT: 1 });
+    let second: Promise<Staging> | undefined;
+    onRegistration(2, () => {
+      second = stage([rawAward()]);
+    });
     const first = await staged([rawAward()]);
-    expect(await stage([rawAward()])).toEqual({
+    expect(await second).toEqual({
       ok: false,
       reason: 'this server holds as many canvases as it allows',
     });
-    // The canvas that is there still takes more.
-    const second = await staged([rawAward()], { canvasId: first.canvasId });
-    expect(second.canvasId).toBe(first.canvasId);
+    expect(await tableNames(first.canvasId)).toHaveLength(2);
   });
 
   it('because its caller stopped it leaves nothing', async () => {
@@ -466,6 +468,50 @@ describe('a staging that fails', () => {
       }
     expect(canvasCount()).toBe(1);
     expect(await tableNames(kept.canvasId)).toEqual([kept.awardsTable, kept.obligationsTable]);
+  });
+});
+
+describe('a tenant with as many canvases as the framework allows', () => {
+  const find = ({ canvasId }: StagedTables, tenantId = 'default') =>
+    getCohortTables().find(canvasId, createMockContext({ tenantId }));
+
+  it('gets tables for every new set, on canvases that stay within the number', async () => {
+    await sql.restart({ CANVAS_MAX_CANVASES_PER_TENANT: 3 });
+    const all: StagedTables[] = [];
+    for (let count = 0; count < 10; count += 1) all.push(await staged([rawAward()]));
+    expect(canvasCount()).toBe(3);
+    const found = await Promise.all(all.map((tables) => find(tables)));
+    expect(found.map(Boolean)).toEqual([...Array(7).fill(false), ...Array(3).fill(true)]);
+  });
+
+  it('loses the one used least recently, by a look or by a staging', async () => {
+    await sql.restart({ CANVAS_MAX_CANVASES_PER_TENANT: 3 });
+    const [first, second, third] = [
+      await staged([rawAward()]),
+      await staged([rawAward()]),
+      await staged([rawAward()]),
+    ];
+    expect(await find(first)).toBeDefined();
+    await staged([rawAward()], { canvasId: second.canvasId });
+    const fourth = await staged([rawAward()]);
+    expect(await find(third)).toBeUndefined();
+    for (const tables of [first, second, fourth]) expect(await find(tables)).toBeDefined();
+  });
+
+  it('takes nothing from another tenant', async () => {
+    await sql.restart({ CANVAS_MAX_CANVASES_PER_TENANT: 1 });
+    const theirs = await staged([rawAward()], { ctx: createMockContext({ tenantId: 'reef-lab' }) });
+    await staged([rawAward()]);
+    await staged([rawAward()]);
+    expect(await find(theirs, 'reef-lab')).toBeDefined();
+    expect(canvasCount()).toBe(1);
+  });
+
+  it('gets no tables when none of the canvases is from here', async () => {
+    await sql.restart({ CANVAS_MAX_CANVASES_PER_TENANT: 1 });
+    await sql.canvas.acquire(undefined, createMockContext());
+    expect(await stage([rawAward()])).toMatchObject({ ok: false });
+    expect(canvasCount()).toBe(1);
   });
 });
 

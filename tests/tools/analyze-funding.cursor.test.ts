@@ -6,7 +6,11 @@
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { describe, expect, it, vi } from 'vitest';
-import { disposeNsfServices, initNsfServices } from '@/services/nsf/nsf-services.js';
+import {
+  disposeNsfServices,
+  getNsfServices,
+  initNsfServices,
+} from '@/services/nsf/nsf-services.js';
 import {
   type AnalysisInput,
   type AnalysisOutput,
@@ -21,6 +25,7 @@ import {
   worth,
 } from '../helpers/analysis.js';
 import type { RawAward } from '../helpers/award-rows.js';
+import { cohortOf } from '../helpers/cohorts.js';
 import { AWARDS, settle, useFakeNsf, webPage } from '../helpers/fake-nsf.js';
 import { queriesTo } from '../helpers/sent-queries.js';
 import { unescapeMarkdown } from '../helpers/tool-results.js';
@@ -434,12 +439,17 @@ describe('a cursor that is gone', () => {
     expect(output.awards_read).toBe(SECOND_CALL);
   });
 
-  it('was displaced by eight later unfinished sets', async () => {
+  it('was displaced by later unfinished sets, not for their number but for their rows', async () => {
     nsfSends(nsf, rawAwards(120), { msPerRow: 2_000 });
     const cursors: (string | undefined)[] = [];
     for (let index = 0; index < 9; index += 1) cursors.push(await unfinished());
-    await expectGone(cursors[0]);
-    expect((await analyze({ cursor: cursors[1] })).output.complete).toBe(false);
+    expect((await analyze({ cursor: cursors[0] })).output.cursor).toBe(cursors[0]);
+
+    const large = cohortOf(9_999);
+    vi.spyOn(large, 'awardsRead', 'get').mockReturnValue(79_150);
+    getNsfServices().cohorts.keep(large);
+    await expectGone(cursors[1]);
+    expect((await analyze({ cursor: cursors[2] })).output.cursor).toBe(cursors[2]);
   });
 
   it('was given before a restart', async () => {

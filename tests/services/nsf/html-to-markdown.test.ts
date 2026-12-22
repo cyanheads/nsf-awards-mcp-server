@@ -4,7 +4,15 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { htmlToMarkdown } from '@/services/nsf/html-to-markdown.js';
+import { hasContent, htmlToMarkdown } from '@/services/nsf/html-to-markdown.js';
+import { countSteps, growth } from '../../helpers/count-steps.js';
+
+/** The report as Markdown, once `hasContent` has said the same of it. */
+function convert(html: string): string {
+  const markdown = htmlToMarkdown(html);
+  expect(hasContent(html)).toBe(markdown !== '');
+  return markdown;
+}
 
 describe('htmlToMarkdown', () => {
   describe('text', () => {
@@ -34,11 +42,49 @@ describe('htmlToMarkdown', () => {
       ['a line that looks like a heading', '<p># 1 reef</p>', '\\# 1 reef'],
       ['a line that looks like a list item', '<p>2014. A year</p>', '2014\\. A year'],
     ])('converts %s', (_case, html, markdown) => {
-      expect(htmlToMarkdown(html)).toBe(markdown);
+      expect(convert(html)).toBe(markdown);
     });
 
     it.each(['h1', 'h2', 'h3', 'h4', 'h5', 'h6'])('makes %s a bold line', (tag) => {
-      expect(htmlToMarkdown(`<${tag}>Findings</${tag}>`)).toBe('**Findings**');
+      expect(convert(`<${tag}>Findings</${tag}>`)).toBe('**Findings**');
+    });
+  });
+
+  describe('text that looks like markup', () => {
+    it.each([
+      ['a tag', '&lt;b&gt;', '\\<b>'],
+      ['a closing tag', '&lt;<b>/blockquote&gt;</b>x', '\\</blockquote>x'],
+      ['a tag cut after its first letter', '<i>&lt;</i>b<i>r&gt;</i>', '\\<b*r>*'],
+      ['a tag in three pieces', '&lt;<sub>i</sub>mg<b> src=x&gt;</b>', '\\<img **src=x>**'],
+      ['a comment', '&lt;<b>!--</b>x', '\\<!--x'],
+      ['an instruction', '&lt;<b>?</b>x', '\\<?x'],
+      ['a web address in brackets', '&lt;<u>https://a.example</u>&gt;', '\\<https://a.example>'],
+      ['a local address in brackets', '&lt;<b>1@reef&gt;</b>', '\\<**1@reef>**'],
+      ['an entity', '&amp;<b>lt;</b>x', '\\&lt;x'],
+      ['an entity cut in its name', 'a&amp;l<b>t;</b>x', 'a\\&lt;x'],
+      ['a numeric entity', '&amp;<b>#60;</b>x', '\\&#60;x'],
+      ['a hexadecimal entity', '&amp;#<b>x3c;</b>x', '\\&#x3c;x'],
+      ['a tag after a backslash', '\\&lt;<b>/p&gt;</b>x', '\\\\\\</p>x'],
+      ['an image', 'Look!<a href="/reef">here</a>', 'Look\\![here](<https://www.nsf.gov/reef>)'],
+      ['a list number', '1<b>.</b> reef', '1\\. reef'],
+      ['a list number in brackets', '1<b>)</b> reef', '1\\) reef'],
+    ])('stays text in %s, however elements divide it', (_case, html, markdown) => {
+      expect(convert(`<p>${html}</p>`)).toBe(markdown);
+      expect(convert(`<ul><li>${html}</li></ul>`)).toBe(`- ${markdown}`);
+    });
+
+    it.each([
+      ['a comparison', 'p &lt; <i>0.05</i>', 'p < *0.05*'],
+      ['a comparison without spaces', 'p&lt;<i>0.05</i>', 'p<*0.05*'],
+      ['an ampersand', 'R&amp;<b>D</b>', 'R&**D**'],
+      [
+        'an exclamation',
+        'Look! <a href="/reef">Here</a>',
+        'Look! [Here](<https://www.nsf.gov/reef>)',
+      ],
+      ['a decimal number', '1<b>.</b>5 m', '1.5 m'],
+    ])('leaves %s as it is', (_case, html, markdown) => {
+      expect(convert(html)).toBe(markdown);
     });
   });
 
@@ -56,7 +102,20 @@ describe('htmlToMarkdown', () => {
         '- One\n  1. Deep\n     - Deeper\n  2. Deep too\n- Two',
       ],
     ])('converts %s', (_case, html, markdown) => {
-      expect(htmlToMarkdown(html)).toBe(markdown);
+      expect(convert(html)).toBe(markdown);
+    });
+
+    it('indents ten levels, and lines the items of deeper ones up with the tenth', () => {
+      const html = Array.from({ length: 13 }, (_, level) => `<ul><li>${level + 1}<br>more`);
+      const indents = [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 18, 18, 18];
+      expect(convert(html.join(''))).toBe(
+        indents
+          .map((indent, level) => {
+            const start = ' '.repeat(indent);
+            return `${start}- ${level + 1}\\\n${start}  more`;
+          })
+          .join('\n'),
+      );
     });
   });
 
@@ -82,10 +141,29 @@ describe('htmlToMarkdown', () => {
         '<div><a original="/images/reef-800width.jpg" href="#"><img src="/images/reef-66width.jpg" alt="Reef"></a><div class="photoCount">1/2</div></div><div><a original="/images/atoll-800width.jpg" href="#"><img src="/images/atoll-66width.jpg" alt="Atoll"></a><div class="photoCount">2/2</div></div>',
         '![Reef](<https://www.nsf.gov/images/reef-800width.jpg>)\n\n![Atoll](<https://www.nsf.gov/images/atoll-800width.jpg>)',
       ],
+      [
+        'a second image in one gallery link, which has its own address',
+        '<a original="/reef-800width.jpg" href="#"><img src="/reef-66width.jpg" alt="Reef"><img src="/atoll.jpg" alt="Atoll"></a>',
+        '![Reef](<https://www.nsf.gov/reef-800width.jpg>)![Atoll](<https://www.nsf.gov/atoll.jpg>)',
+      ],
       ['a script link', '<a href="javascript:alert(1)">a word</a>', 'a word'],
       ['a link to a place on the page', '<a href="#top">a word</a>', 'a word'],
+      [
+        'a link whose path holds digits and slashes',
+        '<a href="/reefs/206/555-0100">the reef</a>',
+        '[the reef](<https://www.nsf.gov/reefs/206/555-0100>)',
+      ],
     ])('converts %s', (_case, html, markdown) => {
-      expect(htmlToMarkdown(html)).toBe(markdown);
+      expect(convert(html)).toBe(markdown);
+    });
+
+    it('puts one link on ten lines at most, and keeps the text of the rest', () => {
+      const lines = Array.from({ length: 12 }, (_, index) => `line ${index + 1}`);
+      expect(convert(`<a href="https://example.edu/reef">${lines.join('<br>')}</a>`)).toBe(
+        lines
+          .map((line, index) => (index < 10 ? `[${line}](<https://example.edu/reef>)` : line))
+          .join('\\\n'),
+      );
     });
   });
 
@@ -100,23 +178,82 @@ describe('htmlToMarkdown', () => {
       ],
       ['unknown tags', '<o:p>Corals</o:p> <font color="red">recover.</font>'],
     ])('drops %s', (_case, html) => {
-      expect(htmlToMarkdown(html)).toBe('Corals recover.');
+      expect(convert(html)).toBe('Corals recover.');
     });
 
     it.each([
       ['nothing', ''],
       ['blank paragraphs', '<p>&nbsp;</p><p><br></p>'],
       ['an unfinished comment', '<!--[if gte mso 9]><xml><w:WordDocument><w:View>Nor'],
+      ['an image without an address', '<p><img alt="Reef"></p>'],
+      ['an image counter', '<div class="photoCount">1/2</div>'],
+      ['blank cells', '<table><tr><td></td><td> </td></tr></table>'],
       ['an unfinished style sheet', '<style>p.MsoNormal, li.MsoNormal { margin: 0in; mso-pag'],
       ['unfinished Office data', '<xml><w:WordDocument><w:View>Normal</w:View><w:Zoo'],
     ])('is empty for %s', (_case, html) => {
-      expect(htmlToMarkdown(html)).toBe('');
+      expect(convert(html)).toBe('');
+    });
+  });
+
+  describe('a long report', () => {
+    it.each([
+      ['contact details on lines of their own', 'a@example.edu<br>'],
+      ['contact details divided by tags', '206-<b>555</b>-0100 '],
+      ['nested lists', '<ul><li>reef'],
+      ['bold and plain words', '<b>reef</b>atoll'],
+      ['divided entities', '&amp;<b>lt;</b>x'],
+      ['open tags', '<b>reef'],
+    ])('costs and gives twice as much for twice as many %s', async (_case, html) => {
+      const convertMany = (count: number) => htmlToMarkdown(html.repeat(count));
+      expect(await growth(convertMany, 400)).toBeLessThan(2.1);
+      expect(convertMany(800).length / convertMany(400).length).toBeLessThan(2.1);
+    });
+
+    it.each([
+      ['a link', 'href', 'reef<br>'],
+      ['a gallery link', 'original', '<img src="/reef.jpg">'],
+    ])('does not repeat the address of %s for all it holds', (_case, attribute, content) => {
+      const html = `<a ${attribute}="https://example.edu/${'reef'.repeat(2_000)}">${content.repeat(1_000)}</a>`;
+      expect(convert(html).length).toBeLessThan(11 * html.length);
+    });
+
+    it('keeps the text of 256 open elements and more, and the format up to there', () => {
+      const nested = (depth: number) =>
+        `${'<div>'.repeat(depth)}<i>reef</i> <xml>Office</xml>atoll<br>kelp`;
+      expect(convert(nested(255))).toBe('*reef* atoll\\\nkelp');
+      expect(convert(nested(256))).toBe('reef atoll\\\nkelp');
+      expect(convert(nested(5_000))).toBe('reef atoll\\\nkelp');
+    });
+
+    it('reads on after a form inside a form in that depth', () => {
+      expect(convert(`<form>${'<div>'.repeat(300)}${'<form>'.repeat(300)}reef</form>`)).toBe(
+        'reef',
+      );
+    });
+
+    it('is known to hold something as soon as its first word is read', async () => {
+      const steps = (rest: number) =>
+        countSteps(() => hasContent(`<p>&nbsp;</p><p>Corals</p>${'<p>recover</p>'.repeat(rest)}`));
+      await steps(1);
+      expect(await steps(1_000)).toBe(await steps(1));
     });
   });
 
   describe('contact details', () => {
     const EMAIL = '\\[email withheld\\]';
     const PHONE = '\\[phone withheld\\]';
+
+    it('masks each one where several share lines and tags', () => {
+      expect(
+        convert(
+          '<p>Mail a<b>@example.edu</b> or b@exa<i>mple.edu, 206-555</i>-0100<br>or c@example.edu<br>today</p>',
+        ),
+      ).toBe(`Mail ${EMAIL} or ${EMAIL}*, ${PHONE}*\\\nor ${EMAIL}\\\ntoday`);
+    });
+
+    it('masks one that a line break divides, with the break', () => {
+      expect(convert('<p>Call (206)<br>555-0100 now</p>')).toBe(`Call ${PHONE} now`);
+    });
 
     it.each([
       ['an address', '<p>Write to alindqvist@example.edu now.</p>', `Write to ${EMAIL} now.`],
@@ -135,7 +272,7 @@ describe('htmlToMarkdown', () => {
         `- ${EMAIL}`,
       ],
     ])('masks %s', (_case, html, markdown) => {
-      expect(htmlToMarkdown(html)).toBe(markdown);
+      expect(convert(html)).toBe(markdown);
     });
 
     it.each([
@@ -149,21 +286,25 @@ describe('htmlToMarkdown', () => {
         'a web link that holds an encoded address',
         '<a href="https://example.edu/?to=alindqvist%40example.edu">Avery Lindqvist</a>',
       ],
+      [
+        'a web link that holds an address with a full-width sign',
+        '<a href="https://example.edu/?to=alindqvist\uFF20example.edu">Avery Lindqvist</a>',
+      ],
     ])('keeps only the text of %s', (_case, html) => {
-      expect(htmlToMarkdown(html)).toBe('Avery Lindqvist');
+      expect(convert(html)).toBe('Avery Lindqvist');
     });
 
     it('masks the text of a mailto link', () => {
-      expect(
-        htmlToMarkdown('<a href="mailto:alindqvist@example.edu">alindqvist@example.edu</a>'),
-      ).toBe(EMAIL);
+      expect(convert('<a href="mailto:alindqvist@example.edu">alindqvist@example.edu</a>')).toBe(
+        EMAIL,
+      );
     });
 
     it('masks the description of an image and drops an image whose address holds a detail', () => {
-      expect(htmlToMarkdown('<img src="/reef.jpg" alt="By alindqvist@example.edu">')).toBe(
+      expect(convert('<img src="/reef.jpg" alt="By alindqvist@example.edu">')).toBe(
         `![By ${EMAIL}](<https://www.nsf.gov/reef.jpg>)`,
       );
-      expect(htmlToMarkdown('<p>A<img src="/alindqvist@example.edu.jpg"></p>')).toBe('A');
+      expect(convert('<p>A<img src="/alindqvist@example.edu.jpg"></p>')).toBe('A');
     });
 
     it.each([
@@ -172,14 +313,14 @@ describe('htmlToMarkdown', () => {
       ['a line break in the source', '<p>Call (206)\n  555-0100 now.</p>'],
       ['an international number', '<p>Call +44&nbsp;20&nbsp;7946&nbsp;0958 now.</p>'],
     ])('masks a phone number with %s', (_case, html) => {
-      expect(htmlToMarkdown(html)).toBe(`Call ${PHONE} now.`);
+      expect(convert(html)).toBe(`Call ${PHONE} now.`);
     });
 
     it.each([
       ['a soft hyphen', '<p>alindqvist@exam&shy;ple.edu</p>'],
       ['a zero-width space', '<p>alindqvist@exam&#8203;ple.edu</p>'],
     ])('masks an address with %s inside', (_case, html) => {
-      expect(htmlToMarkdown(html)).toBe(EMAIL);
+      expect(convert(html)).toBe(EMAIL);
     });
   });
 });

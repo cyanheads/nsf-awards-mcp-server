@@ -10,7 +10,7 @@ import { hasContacts } from './contact-details.js';
 import type { CategoryRequest, NsfParameter } from './nsf-client.js';
 import type { OrganizationLevel, OrganizationList } from './organizations.js';
 import type { Program, ProgramKind, ProgramResolution } from './programs.js';
-import { rewriteQuery } from './query-grammar.js';
+import { MAX_QUERY_LENGTH, rewriteQuery } from './query-grammar.js';
 import { AWARD_TYPE_CODES, AWARD_TYPES, type AwardType, STATES } from './reference-data.js';
 
 const STATUSES = ['any', 'active', 'expired', 'terminated'] as const;
@@ -30,6 +30,11 @@ const FIRST_ABSTRACTS = '1990-01-01';
  */
 const HISTORICAL_LOAD = '2004-04-13';
 const HISTORICAL_BEFORE = '1976-01-01';
+
+/** Most characters of any filter but `query`. The longest name NSF gives an awardee has under 100. */
+const MAX_TEXT_LENGTH = 300;
+/** Most entries of a list filter: more than there are states, and than anyone names programs. */
+const MAX_LIST_ENTRIES = 100;
 
 // --- Input ---------------------------------------------------------------------------------------
 
@@ -226,6 +231,7 @@ export async function normalizeFilters(
   lookups: FilterLookups,
 ): Promise<FilterResult> {
   try {
+    checkSizes(input);
     checkCombinations(input);
     const query = input.query === undefined ? undefined : readQuery(input.query);
     const checked = checkValues(input, query?.sent);
@@ -352,6 +358,29 @@ async function resolvePrograms(
 
 // --- Checks --------------------------------------------------------------------------------------
 
+const tooLong = (name: string, most: number) =>
+  `${name} is longer than ${most.toLocaleString('en-US')} characters. Shorten it.`;
+
+/**
+ * Refuses a value too long to be real, and a list no one would write, before anything reads them.
+ * `query` has a limit of its own in {@link readQuery}.
+ */
+function checkSizes(input: AwardFilterInput): void {
+  for (const name of Object.keys(awardFilterShape) as (keyof AwardFilterInput)[]) {
+    if (name === 'query') continue;
+    const value = input[name];
+    if (typeof value === 'string' && value.length > MAX_TEXT_LENGTH)
+      throw new Refusal(tooLong(name, MAX_TEXT_LENGTH));
+    if (!Array.isArray(value)) continue;
+    if (value.length > MAX_LIST_ENTRIES)
+      throw new Refusal(
+        `${name} has more than ${MAX_LIST_ENTRIES} entries. Send ${MAX_LIST_ENTRIES} or fewer.`,
+      );
+    const long = value.findIndex((entry) => entry.trim().length > MAX_TEXT_LENGTH);
+    if (long !== -1) throw new Refusal(tooLong(`Entry ${long + 1} of ${name}`, MAX_TEXT_LENGTH));
+  }
+}
+
 function checkCombinations(input: AwardFilterInput): void {
   if (input.title_only && input.query === undefined)
     throw new Refusal('title_only needs query. Send the words to find in query.');
@@ -382,6 +411,8 @@ function checkRanges(applied: AppliedFilters): void {
 }
 
 function readQuery(query: string) {
+  if (query.length > MAX_QUERY_LENGTH)
+    throw new Refusal(tooLong('query', MAX_QUERY_LENGTH), { reason: 'unsupported_query' });
   if (hasContacts(query))
     throw new Refusal(
       'query holds an email address or phone number, which this server does not search for. Use person_last_name or awardee_name.',

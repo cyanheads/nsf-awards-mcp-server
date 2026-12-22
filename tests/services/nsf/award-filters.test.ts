@@ -638,24 +638,83 @@ describe('a value that cannot be used', () => {
   });
 });
 
+const TEXT_INPUTS = [
+  'person_last_name',
+  'program_officer',
+  'awardee_name',
+  'awardee_uei',
+  'performance_state',
+  'performance_district',
+  'aln',
+  'award_date_from',
+  'award_date_to',
+  'start_date_from',
+  'start_date_to',
+  'expiration_date_from',
+  'expiration_date_to',
+];
+
+describe('a value that is too long', () => {
+  /** Words, and at the end an address, which a search of the text would find. */
+  const longText = (length: number) => `${'zyxreef '.repeat(length)}zyxreef@example.edu`;
+
+  it.each([...TEXT_INPUTS, 'person_first_name', 'directorate', 'division'])(
+    'in %s is refused for its length, before anything else',
+    async (name) => {
+      const partner = name === 'person_first_name' ? { person_last_name: 'Lindqvist' } : {};
+      expect(await refused({ [name]: longText(300), ...partner })).toEqual({
+        message: `${name} is longer than 300 characters. Shorten it.`,
+        ok: false,
+        reason: 'invalid_filter',
+      });
+      expect(nsf.requests).toHaveLength(0);
+    },
+  );
+
+  it.each(['awardee_states', 'programs'])('in %s is named by its place', async (name) => {
+    expect(await refused({ [name]: ['WA', longText(300)] })).toEqual({
+      message: `Entry 2 of ${name} is longer than 300 characters. Shorten it.`,
+      ok: false,
+      reason: 'invalid_filter',
+    });
+    expect(nsf.requests).toHaveLength(0);
+  });
+
+  it('in query is refused as a query', async () => {
+    expect(await refused({ query: longText(1_500) })).toEqual({
+      message: 'query is longer than 1,500 characters. Shorten it.',
+      ok: false,
+      reason: 'unsupported_query',
+    });
+    expect(nsf.requests).toHaveLength(0);
+  });
+
+  it.each(['awardee_states', 'programs'])('is a list in %s of more than 100', async (name) => {
+    const value = name === 'programs' ? 'CAREER' : 'WA';
+    expect(await refused({ [name]: Array.from({ length: 101 }, () => value) })).toEqual({
+      message: `${name} has more than 100 entries. Send 100 or fewer.`,
+      ok: false,
+      reason: 'invalid_filter',
+    });
+    expect(nsf.requests).toHaveLength(0);
+  });
+
+  it('is not one of 300 characters, a query of 1,500, or a list of 100', async () => {
+    const awardee_name = 'a'.repeat(300);
+    const query = 'b'.repeat(1_500);
+    const { applied } = await accepted({
+      awardee_name: ` ${awardee_name} `,
+      awardee_states: Array.from({ length: 100 }, () => 'WA'),
+      programs: Array.from({ length: 100 }, () => 'CAREER'),
+      query,
+    });
+    expect(applied).toMatchObject({ awardee_name, awardee_states: ['WA'], query });
+  });
+});
+
 describe('a contact detail', () => {
   const EMAIL = 'zyxreef@example.edu';
   const PHONE = '206-555-0111';
-  const TEXT_INPUTS = [
-    'person_last_name',
-    'program_officer',
-    'awardee_name',
-    'awardee_uei',
-    'performance_state',
-    'performance_district',
-    'aln',
-    'award_date_from',
-    'award_date_to',
-    'start_date_from',
-    'start_date_to',
-    'expiration_date_from',
-    'expiration_date_to',
-  ];
 
   async function expectRefusal(input: Filters, name: string, wanted = 'invalid_filter') {
     const { message, reason, ...rest } = await refused(input);
@@ -672,6 +731,10 @@ describe('a contact detail', () => {
     'zyxreef%40example.edu',
     '(206) 555-0111',
     '+44 20 7946 0555',
+    'zyxreef AT example DOT edu',
+    'zyxreef\uFF20example.edu',
+    '206/555-0111',
+    '206 - 555 - 0111',
   ])('in query is refused before any request: %s', async (query) => {
     await expectRefusal({ query }, 'query', 'unsupported_query');
     expect(nsf.requests).toHaveLength(0);

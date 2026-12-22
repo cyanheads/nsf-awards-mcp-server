@@ -8,7 +8,7 @@ import { z } from '@cyanheads/mcp-ts-core';
 import { isRecord } from '@cyanheads/mcp-ts-core/utils';
 import { hasContacts, maskContacts } from './contact-details.js';
 import { foldName } from './fold-name.js';
-import { htmlToMarkdown } from './html-to-markdown.js';
+import { hasContent, htmlToMarkdown } from './html-to-markdown.js';
 
 const SNIPPET_LENGTH = 300;
 /** `awdSpAttnCode` of an award NSF ended early. */
@@ -605,7 +605,7 @@ function toCommon(row: AwardRow): Omit<AwardSummary, 'abstract_snippet'> {
     active: row.activeAwd,
     terminated: isTerminated(row),
     publication_count: row.jrnl.length,
-    has_project_outcomes: outcomesOf(row) !== undefined,
+    has_project_outcomes: hasContent(row.projectOutComesReport ?? ''),
     award_url: `https://www.nsf.gov/awardsearch/show-award/?AWD_ID=${encodeURIComponent(row.id)}`,
   };
 }

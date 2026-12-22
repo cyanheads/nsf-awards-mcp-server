@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { hasContacts, maskContacts } from '@/services/nsf/contact-details.js';
+import { growth } from '../../helpers/count-steps.js';
 
 const EMAILS = [
   'alindqvist@example.edu',
@@ -15,6 +16,19 @@ const EMAILS = [
   'alindqvist(at)example.edu',
   'alindqvist (AT) example.edu',
   'alindqvist [at] example [dot] edu',
+  'alindqvist\uFF20example.edu',
+  'alindqvist\uFF20example\uFF0Eedu',
+  'alindqvist AT example DOT edu',
+  'alindqvist AT mail DOT example DOT edu',
+  'alindqvist AT mail.example DOT edu',
+  'alindqvist AT example [dot] edu',
+  'alindqvist@example DOT edu',
+  'alindqvist AT example DOT ac DOT uk',
+  'alindqvist AT example DOT ac DOT in',
+  'ALINDQVIST AT EXAMPLE DOT EDU',
+  "o'lindqvist@example.edu",
+  'o\u2019lindqvist@example.edu',
+  "a.d'lindqvist-o'reef@example.edu",
 ];
 
 const PHONES = [
@@ -34,12 +48,52 @@ const PHONES = [
   '+44 20 7946 0958',
   '+44 (0)20 7946 0958',
   '+33 1 99 00 12 34',
+  '206/555-0100',
+  '206 / 555-0100',
+  '206/555 0100',
+  '206/555.0100',
+  '1 206/555-0100',
+  '+1 206/555-0100',
+  '206 - 555 - 0100',
+  '206- 555-0100',
+  '1 - 206 - 555 - 0100',
+  '+1 206 - 555 - 0100',
+  '(206) 555 - 0100',
+  '(206) - 555 - 0100',
+  '(206)/555-0100',
+  '206-555 0100',
+  '1-206-555 0100',
+  '\uFF12\uFF10\uFF16-555-0100',
 ];
 
 /** Text that looks a little like a contact detail and is none. */
 const LOOKALIKES = [
   ['a page range before a year', 'Reef Studies 12, 221-234 2014'],
   ['a page range before a year, in brackets', 'Reef Studies 12, 221-234 (2014)'],
+  ['a page range before a year, after volume 1', 'Reef Studies 1 221-234 2014'],
+  ['a page range before an old year', 'Reef Studies 12, 221-234 1898'],
+  ['one page before a year', 'Reef Studies 12, 221-221 2014'],
+  ['a spaced page range before a year', 'Reef Studies 12, 221 - 234 2014'],
+  ['a DOI with slashes', '10.5555/206/555-0100'],
+  ['a link with slashes', 'https://journals.example.edu/reefs/206/555-0100'],
+  ['a link with slashes and no scheme', 'www.example.edu/reefs/206/555-0100'],
+  ['a date with slashes', '10/01/2024 - 09/30/2025'],
+  ['a grant of another agency', 'R01-GM123456, N00014-12-1-0345, W911NF-12-1-0123'],
+  ['a grant with slashes', 'EP/K032518/1 and SFB 1123/456-2014'],
+  ['a grant with a slash and a hyphen', 'DFG 436/113-7450'],
+  ['a range and a number', '100-250 1500-seat rooms'],
+  ['a range from 200 and a number', '200-199 1500 km'],
+  ['spaced ranges', '100 - 200 - 1500 K'],
+  ['a grant of digits', '2012-67013-19397'],
+  ['three numbers with slashes', 'ratios of 206/555/0100'],
+  ['AT in capitals', 'CLIMATE STUDIES AT THE SOUTH POLE. EDUCATION FOLLOWS.'],
+  ['DOT in capitals', 'ELECTRONS AT QUANTUM DOT INTERFACES'],
+  ['DOT before a short word', 'Engineers AT the DOT in Olympia'],
+  ['DOT before a short word in capitals', 'ELECTRONS AT QUANTUM DOT IN A MAGNETIC FIELD'],
+  ['an abbreviated department', 'Work AT state DOT offices'],
+  ['a web address after AT', 'LEARN MORE AT EXAMPLE.COM'],
+  ['at and dot in lower case', 'corals at each quantum dot community'],
+  ['an apostrophe', "the reef's 30 corals"],
   ['a bare DOI', '10.5555/reef.2025.12'],
   ['a DOI made of digits', '10.5555/206-555-0100'],
   ['a DOI with digits and periods', '10.5555/206.555.0100'],
@@ -113,18 +167,60 @@ describe('maskContacts', () => {
     );
   });
 
-  it('reads long hostile text in linear time', () => {
-    const inputs = [
-      'a'.repeat(200_000),
-      'a@'.repeat(100_000),
-      `a@${'b.'.repeat(100_000)}`,
-      '206 '.repeat(50_000),
-      `${'10.1234/'.repeat(25_000)}206-555-0100`,
-      `x${' '.repeat(200_000)}@`,
-      '+1'.repeat(100_000),
-      'a@b [dot] '.repeat(20_000),
-    ];
-    for (const input of inputs) maskContacts(input);
+  it('masks a number after a slash that is outside a link', () => {
+    expect(maskContacts('Phone/fax/206/555-0100, https://example.edu/reefs')).toBe(
+      'Phone/fax/[phone withheld], https://example.edu/reefs',
+    );
+  });
+
+  it('keeps the quotation marks around an address', () => {
+    expect(maskContacts("Mail 'alindqvist@example.edu' now.")).toBe("Mail '[email withheld]' now.");
+  });
+
+  it('keeps what follows the ending of an address', () => {
+    expect(maskContacts('Mail alindqvist AT example DOT edu in May.')).toBe(
+      'Mail [email withheld] in May.',
+    );
+  });
+
+  it('masks each number but the ones in a DOI', () => {
+    expect(
+      maskContacts(
+        '206-555-0100 10.5555/206-555-0101 206-555-0102 10.5555/1 10.5555/206.555.0103 206-555-0104',
+      ),
+    ).toBe(
+      '[phone withheld] 10.5555/206-555-0101 [phone withheld] 10.5555/1 10.5555/206.555.0103 [phone withheld]',
+    );
+  });
+
+  it.each([
+    ['DOIs and phone numbers', '10.5555/a 206-555-0100 '],
+    ['phone numbers in DOIs', '10.5555/206-555-0100 '],
+    ['links and phone numbers with slashes', 'https://example.edu/ 206/555-0100 '],
+    ['addresses', 'a@example.edu '],
+  ])('does twice the work for twice the text of %s', async (_case, text) => {
+    expect(await growth((size) => maskContacts(text.repeat(size)), 500)).toBeLessThan(2.1);
+  });
+
+  it.each([
+    ['a word', 'a'],
+    ['at signs', 'a@'],
+    ['parts of a domain', 'b.', 'a@'],
+    ['groups of digits', '206 '],
+    ['a DOI that never ends', '10.1234/'],
+    ['spaces', ' ', 'x'],
+    ['plus signs', '+1'],
+    ['spelled dots', 'a@b [dot] '],
+    ['apostrophes', "a'"],
+    ['AT', 'AT '],
+    ['AT and DOT', 'a AT b DOT '],
+    ['DOT', 'b DOT ', 'a AT '],
+    ['slashes', '206/'],
+    ['hyphens', '206 - '],
+    ['percent codes', '%40'],
+  ])('gets through a long run of %s', (_case, text, before = '') => {
+    const long = before + text.repeat(200_000 / text.length);
+    expect(hasContacts(`${long} | alindqvist@example.edu`)).toBe(true);
   });
 
   it('masks every detail in a text and keeps the rest', () => {
@@ -162,11 +258,17 @@ describe('hasContacts', () => {
     'https://example.edu/people?mail=alindqvist%40example.edu',
     'https://example.edu/people?call=%2B1%20206%20555%200100',
     'mailto:alindqvist@example.edu',
+    'https://example.edu/people?mail=alindqvist%EF%BC%A0example.edu',
+    'https://example.edu/people?call=206%E2%80%93555%E2%80%930100',
   ])('finds the detail in %s', (url) => {
     expect(hasContacts(url)).toBe(true);
   });
 
   it('accepts a percent sign that starts no code', () => {
     expect(hasContacts('100% of corals, %zz')).toBe(false);
+  });
+
+  it('accepts codes that are not text', () => {
+    expect(hasContacts('https://example.edu/reefs?key=%FF%C3%28')).toBe(false);
   });
 });
