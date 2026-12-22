@@ -1,0 +1,101 @@
+/**
+ * @fileoverview Property tests for `nsf_get_awards`: hostile input is survived, and every number
+ * asked for is accounted for.
+ * @module tests/fuzz/get-awards.fuzz.test
+ */
+
+import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { fuzzTool } from '@cyanheads/mcp-ts-core/testing/fuzz';
+import fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+import { getAwardsTool } from '@/mcp-server/tools/definitions/get-awards.tool.js';
+import { awardsBody, rawAward } from '../helpers/award-rows.js';
+import { AWARDS, queryOf, useFakeNsf } from '../helpers/fake-nsf.js';
+
+const SEED = 20_261_222;
+const nsf = useFakeNsf();
+
+/** NSF holds the even numbers. */
+const isHeld = (number: string) => Number(number) % 2 === 0;
+
+function answerWithPagesOf(pageSize: number): void {
+  nsf.answerAll(AWARDS, (request) => {
+    const rows = (queryOf(request).id ?? '')
+      .split(',')
+      .filter(isHeld)
+      .map((id) => rawAward({ id }));
+    return Response.json(awardsBody(rows.slice(0, pageSize), rows.length));
+  });
+}
+
+interface Output {
+  awards: { id: string }[];
+  deferred_ids: string[];
+  not_found: { id: string; reason: string }[];
+}
+
+describe('nsf_get_awards', () => {
+  it('survives generated and hostile input', async () => {
+    answerWithPagesOf(75);
+    const report = await fuzzTool(getAwardsTool, { numAdversarial: 60, numRuns: 60, seed: SEED });
+    expect(report.crashes).toEqual([]);
+    expect(report.leaks).toEqual([]);
+    expect(report.prototypePollution).toBe(false);
+  });
+
+  it.each([75, 25])(
+    'accounts for every number once when NSF sends pages of %i',
+    async (pageSize) => {
+      answerWithPagesOf(pageSize);
+      const number = fc.integer({ max: 2_500_200, min: 2_500_000 }).map(String);
+      const form = fc.constantFrom(
+        (id: string) => id,
+        (id: string) => `DMR-${id}`,
+        (id: string) => `NSF ${id}`,
+        (id: string) => `ASST_NON_${id}_049`,
+        (id: string) => `https://www.nsf.gov/awardsearch/show-award/?AWD_ID=${id}`,
+      );
+      const asked = fc.record({ form, number });
+      const junk = fc.constantFrom(
+        'coral',
+        '12',
+        '123456789',
+        '__proto__',
+        'constructor',
+        '<b>2500000</b>',
+      );
+
+      await fc.assert(
+        fc.asyncProperty(
+          fc.array(asked, { maxLength: 150, minLength: 1 }),
+          fc.uniqueArray(junk),
+          async (valid, malformed) => {
+            const ids = [...valid.map(({ form, number }) => form(number)), ...malformed];
+            const result = await runToolContract(getAwardsTool, { ids });
+            const { awards, deferred_ids, not_found } =
+              result.structuredContent as unknown as Output;
+
+            const unknown = not_found.filter(({ reason }) => reason === 'no_such_award');
+            const accounted = [
+              ...awards.map(({ id }) => id),
+              ...unknown.map(({ id }) => id),
+              ...deferred_ids,
+            ];
+            expect(accounted.toSorted()).toEqual(
+              [...new Set(valid.map((v) => v.number))].toSorted(),
+            );
+            expect(awards.map(({ id }) => id).every(isHeld)).toBe(true);
+            expect(unknown.map(({ id }) => id).some(isHeld)).toBe(false);
+            expect(
+              not_found
+                .filter(({ reason }) => reason === 'not_an_award_number')
+                .map(({ id }) => id)
+                .toSorted(),
+            ).toEqual(malformed.toSorted());
+          },
+        ),
+        { numRuns: 60, seed: SEED },
+      );
+    },
+  );
+});

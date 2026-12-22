@@ -1,0 +1,184 @@
+/**
+ * @fileoverview Markdown for award records and notices, shared by the tools that return them.
+ * @module mcp-server/tools/render-award
+ */
+
+import { escapeMarkdownInline, markdown, markdownLink } from '@cyanheads/mcp-ts-core/utils';
+import type { AppliedFilters } from '@/services/nsf/award-filters.js';
+import type { AwardDetail, AwardRow, AwardSummary } from '@/services/nsf/award-mapper.js';
+import { describeProgram } from '@/services/nsf/programs.js';
+
+type Publication = NonNullable<AwardDetail['publications']>[number];
+
+/** Heading and five lines: number and money, people, awardee, program, dates and counts. */
+function renderCommon(award: Omit<AwardSummary, 'abstract_snippet'>): string[] {
+  const { awardee } = award;
+  return [
+    `### ${markdownLink(award.title || award.id, award.award_url)}`,
+    joinFields([
+      field('Award', award.id),
+      field('Type', award.award_type),
+      field('Obligated', dollars(award.obligated_amount)),
+      field('Active', yesNo(award.active)),
+      field('Terminated', yesNo(award.terminated)),
+    ]),
+    joinFields([
+      field('PI', award.pi ?? 'not given'),
+      field('Co-PIs', award.co_pis.join('; ')),
+      field('Former investigators', award.former_investigators.join('; ')),
+    ]),
+    joinFields([
+      field(
+        'Awardee',
+        `${awardee.name ?? 'not given'} (${[awardee.kind, awardee.city, awardee.state].filter(Boolean).join(', ')})`,
+      ),
+      field('UEI', awardee.uei),
+    ]),
+    joinFields([
+      field('Managing program', award.managing_program_code),
+      field('Programs', award.program_names),
+      field('Directorate', award.directorate),
+      field('Division', [award.division, award.division_code].filter(Boolean).join(' ')),
+      field('ALN', award.alns.join(', ')),
+    ]),
+    joinFields([
+      field('Awarded', award.award_date),
+      field('Starts', award.start_date),
+      field('Expires', award.expiration_date),
+      field('Publications', String(award.publication_count)),
+      field('Outcomes report', yesNo(award.has_project_outcomes)),
+    ]),
+  ].filter(Boolean);
+}
+
+/** An award in a list of search results. */
+export function renderSummary(award: AwardSummary): string {
+  const lines = asLines(renderCommon(award));
+  return award.abstract_snippet
+    ? `${lines}\n\n${escapeMarkdownInline(award.abstract_snippet)}`
+    : lines;
+}
+
+/** A full record. */
+export function renderDetail(award: AwardDetail): string {
+  const site = award.performance_site;
+  const lines = [
+    ...renderCommon(award),
+    joinFields([
+      field('Parent UEI', award.awardee.parent_uei),
+      field('Performance site', [site?.name, site?.city, site?.state].filter(Boolean).join(', ')),
+      field('Congressional district', site?.congressional_district),
+    ]),
+    joinFields([
+      field('Program officer', award.program_officer),
+      field('Program elements', award.program_element_codes.join(', ')),
+      field('Reference codes', award.program_reference_codes.join(', ')),
+      field('Reference names', award.program_reference_names),
+    ]),
+    joinFields([
+      field(
+        'Obligated by fiscal year',
+        award.obligations_by_fiscal_year
+          .map(({ amount, fiscal_year }) => `${fiscal_year}: ${dollars(amount)}`)
+          .join('; '),
+      ),
+      field("NSF's reported total", dollars(award.reported_obligated)),
+      field('Estimated total', dollars(award.estimated_total)),
+    ]),
+    joinFields([
+      field('Status note', award.nsf_status_note),
+      field('Last amended', award.latest_amendment_date),
+    ]),
+  ].filter(Boolean);
+  const sections = [asLines(lines)];
+  if (award.abstract)
+    sections.push('**Abstract**', markdown().codeBlock(award.abstract, 'text').build().trim());
+  if (award.publications)
+    sections.push(
+      `**Publications: ${award.publications.length}**`,
+      award.publications.map(renderPublication).join('\n'),
+    );
+  if (award.project_outcomes)
+    sections.push('**Project outcomes report**', quote(award.project_outcomes));
+  return sections.filter(Boolean).join('\n\n');
+}
+
+function renderPublication(publication: Publication): string {
+  const citation = [
+    publication.title,
+    publication.authors,
+    publication.journal,
+    publication.year,
+    publication.volume && `vol. ${publication.volume}`,
+    publication.pages && `pp. ${publication.pages}`,
+    publication.doi && `doi:${publication.doi}`,
+    publication.other_identifier && `identifier: ${publication.other_identifier}`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const links = [
+    publication.url && markdownLink('source', publication.url),
+    publication.full_text_url && markdownLink('full text', publication.full_text_url),
+  ];
+  return `- ${[escapeMarkdownInline(citation), ...links].filter(Boolean).join(' · ')}`;
+}
+
+/** The notice for any set of awards chosen by `performance_district`. */
+export const FELLOWSHIPS_LEFT_OUT =
+  'Fellowships are left out, because NSF often files them under the home address of the fellow.';
+
+/** Names the awards whose money is unknown, or `undefined` when every figure could be read. */
+export function unreadableMoneyNotice(rows: AwardRow[]): string | undefined {
+  const ids = rows.filter(({ money }) => !money).map(({ id }) => id);
+  if (ids.length === 0) return;
+  return `NSF's money field could not be read for ${ids.join(', ')}; see ${ids.length === 1 ? 'its award page' : 'their award pages'}.`;
+}
+
+/** A notice in `content[]`. It can hold text from NSF or the caller, so it is escaped. */
+export function renderNotice(notice: string | undefined): string {
+  return notice ? quote(escapeMarkdownInline(notice)) : '';
+}
+
+/** Every filter that was applied, one after the other, with its value escaped. */
+export function renderAppliedFilters({ programs, ...filters }: AppliedFilters): string {
+  const applied = Object.entries({ ...filters, programs: programs?.map(describeProgram) })
+    .filter(([, value]) => value !== undefined)
+    .map(([name, value]) => `${name} ${Array.isArray(value) ? value.join(', ') : value}`);
+  return `**Filters applied:** ${escapeMarkdownInline(applied.join('; '))}`;
+}
+
+/** Joins lines with hard breaks, so each one stays on its own line. */
+function asLines(lines: string[]): string {
+  const [heading = '', ...rest] = lines;
+  return [heading, rest.join('\\\n')].join('\n');
+}
+
+/** `**Label:** value`, or nothing for an absent value. */
+export function field(label: string, value: string | undefined): string {
+  return value ? `**${label}:** ${escapeMarkdownInline(value)}` : '';
+}
+
+/** One line of the fields that are present. */
+export function joinFields(fields: string[]): string {
+  return fields.filter(Boolean).join(' · ');
+}
+
+function quote(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => (line ? `> ${line}` : '>'))
+    .join('\n');
+}
+
+const yesNo = (value: boolean) => (value ? 'yes' : 'no');
+
+/** `$477,767`, with cents only when there are some. */
+export function dollars(amount: number): string;
+export function dollars(amount: number | undefined): string | undefined;
+export function dollars(amount: number | undefined): string | undefined {
+  return amount?.toLocaleString('en-US', {
+    currency: 'USD',
+    style: 'currency',
+    trailingZeroDisplay: 'stripIfInteger',
+  });
+}

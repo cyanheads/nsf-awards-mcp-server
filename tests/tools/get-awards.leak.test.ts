@@ -1,0 +1,232 @@
+/**
+ * @fileoverview Follows a marker in every contact field of an award row, and in every kind of broken
+ * answer, through `nsf_get_awards`. None may reach a result, an error, or a log.
+ * @module tests/tools/get-awards.leak.test
+ */
+
+import { inspect } from 'node:util';
+import {
+  createMockContext,
+  type MockContextLogger,
+  runToolContract,
+} from '@cyanheads/mcp-ts-core/testing';
+import { logger } from '@cyanheads/mcp-ts-core/utils';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getAwardsTool } from '@/mcp-server/tools/definitions/get-awards.tool.js';
+import { awardsBody, type RawAward, rawAward, rawFellow } from '../helpers/award-rows.js';
+import { AWARDS, notification, settle, useFakeNsf, webPage } from '../helpers/fake-nsf.js';
+import { rawPublication } from '../helpers/publication-rows.js';
+import { textOf } from '../helpers/tool-results.js';
+
+const nsf = useFakeNsf();
+
+const LOG_LEVELS = [
+  'debug',
+  'info',
+  'notice',
+  'warning',
+  'error',
+  'crit',
+  'alert',
+  'emerg',
+] as const;
+let logged: unknown[] = [];
+beforeEach(() => {
+  logged = [];
+  for (const level of LOG_LEVELS)
+    vi.spyOn(logger, level).mockImplementation((...record: unknown[]) => {
+      logged.push([level, ...record]);
+    });
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+/** Values that name a person's inbox, phone, or address. Each holds a marker of its own. */
+const CONTACT_FIELDS = {
+  awardeeAddress: 'zyxAwardeeStreet 1',
+  awardeeDistrict: 'zyxAwardeeDistrict',
+  awardeeDistrictCode: 'zyxAwardeeDistrictCode',
+  awardeePhone: '2065550111',
+  awardeeZipCode: '999990112',
+  perfAddress: 'zyxPerfStreet 1',
+  perfZipCode: '999990113',
+  piEmail: 'zyxPiEmail@example.edu',
+  piId: '000900114',
+  poEmail: 'zyxPoEmail@example.gov',
+  poPhone: '7035550115',
+};
+
+/** Free text and lists of people that hold a contact detail among other words. */
+const CONTACTS_IN_TEXT = {
+  abstractText: 'Contact zyxAbstract@example.edu or 206-555-0121 about corals.',
+  coPDPI: ['Rowan Achterberg zyxCoPi@example.edu', 'Sasha Oyelaran (Former) zyxFormer@example.edu'],
+  jrnl: [
+    rawPublication({
+      artTitl: 'Reefs (zyxPubTitle@example.edu)',
+      auth: 'Lindqvist, Avery; zyxPubAuthor [at] example.edu; (206) 555-0122',
+      authId: 'zyxAuthorId',
+      dgtlObjId: 'zyxPubIdentifier@example.edu',
+      jrnlTitl: 'Reef Letters +1 206 555 0123',
+      srceUri: 'https://example.edu/reefs?author=zyxPubUrl%40example.edu',
+    }),
+  ],
+  pi: ['Avery Q Lindqvist zyxPi@example.edu'],
+  projectOutComesReport:
+    '<p>Write to zyxOut<b>comes@exam</b>ple.edu or 206.555.0124.</p><p><a href="mailto:zyxMailto@example.edu">Avery</a> <a href="tel:2065550125">Office</a> <a href="https://example.edu/?m=zyxLink@example.edu">Lab</a></p><img src="/zyxImage@example.edu.jpg" alt="zyxAlt@example.edu"><!-- zyxComment -->',
+  title: 'Coral reefs, zyxTitle@example.edu, 206 555 0126',
+};
+
+/** Fields NSF could add, and the copy of the publications that the server ignores. */
+const UNMAPPED_FIELDS = {
+  piHomeAddress: 'zyxUnmappedAddress',
+  piOrcid: { mail: 'zyxUnmappedNested' },
+  publicationResearch: [{ auth: 'zyxPublicationResearch@example.edu' }],
+};
+
+/** Every marker in a value: a word that starts with `zyx`, or the digits of a number. */
+function markersOf(value: unknown): string[] {
+  const text = JSON.stringify(value);
+  return [
+    ...new Set([
+      ...(text.match(/zyx\w+/g) ?? []),
+      // The last four digits of each phone number, ZIP code, and ID above are used only once.
+      ...(text.match(/01[12]\d\b/g) ?? []),
+    ]),
+  ];
+}
+
+/** Everything one call shows a client or writes down, as text. */
+async function everythingFrom(respond: (request: Request) => Response) {
+  nsf.answerAll(AWARDS, respond);
+  const input = {
+    ids: ['2400001'],
+    include: ['publications' as const, 'project_outcomes' as const],
+  };
+  const { outcome } = await settle(() => runToolContract(getAwardsTool, input));
+  if (!outcome.ok) throw outcome.error;
+
+  // Called without the wrapper too, for its own log lines and for all that a thrown error carries.
+  const ctx = createMockContext({ errors: getAwardsTool.errors });
+  const direct = await settle(() => getAwardsTool.handler(getAwardsTool.input.parse(input), ctx));
+  const everything = [
+    JSON.stringify(outcome.value),
+    inspect(direct.outcome, { depth: null, maxStringLength: null, showHidden: true }),
+    JSON.stringify((ctx.log as MockContextLogger).calls),
+    inspect(logged, { depth: 6, maxStringLength: null }),
+  ].join('\n');
+  return { everything, isError: Boolean(outcome.value.isError), text: textOf(outcome.value) };
+}
+
+function expectNone(everything: string, markers: string[]): void {
+  expect(markers.length).toBeGreaterThan(0);
+  expect(
+    markers.filter((marker) => everything.toLowerCase().includes(marker.toLowerCase())),
+  ).toEqual([]);
+}
+
+describe('contact details', () => {
+  const row = (base: (overrides: RawAward) => RawAward, overrides: RawAward = {}) =>
+    base({
+      id: '2400001',
+      ...CONTACT_FIELDS,
+      ...CONTACTS_IN_TEXT,
+      ...UNMAPPED_FIELDS,
+      ...overrides,
+    });
+
+  it('of an award to a university never leave the server', async () => {
+    const raw = row(rawAward);
+    const markers = markersOf([CONTACT_FIELDS, CONTACTS_IN_TEXT, UNMAPPED_FIELDS]);
+    expect(markers).toHaveLength(36);
+    const { everything, isError, text } = await everythingFrom(() =>
+      Response.json(awardsBody([raw])),
+    );
+    expect(isError).toBe(false);
+    // The words around each detail do arrive, so the row was read and shown in full.
+    for (const kept of [
+      'about corals',
+      'Reefs (',
+      'Reef Letters',
+      'Rowan Achterberg',
+      'Sasha Oyelaran',
+      'Write to',
+      'Lab',
+    ])
+      expect(text).toContain(kept);
+    expectNone(everything, markers);
+  });
+
+  it('of a fellow never leave the server, home city and district included', async () => {
+    const home = {
+      awardeeAddress: '',
+      awardeeCity: 'zyxHomeCity',
+      awardeeDistrict: '00',
+      perfCity: 'zyxPerfCity',
+      perfDistrict: '00',
+    };
+    const raw = row(rawFellow, { ...home, perfDistrictCode: 'VT00' });
+    const { everything, isError, text } = await everythingFrom(() =>
+      Response.json(awardsBody([raw])),
+    );
+    expect(isError).toBe(false);
+    expect(text).toContain('Marisol Vantongeren (person, VT)');
+    expectNone(everything, [...markersOf(raw), 'VT00']);
+  });
+
+  it('in a field of the wrong type are not logged', async () => {
+    const raw = row(rawAward, {
+      awardeeCity: ['zyxWrongCity@example.edu'],
+      coPDPI: 'zyxWrongPeople@example.edu',
+      date: 'zyxWrongDate@example.edu',
+      fundsObligated: ['zyxWrongMoney@example.edu'],
+      jrnl: [{ artTitl: { text: 'zyxWrongPublication@example.edu' } }],
+    });
+    const { everything, isError } = await everythingFrom(() => Response.json(awardsBody([raw])));
+    expect(isError).toBe(false);
+    expect(everything).toContain('fundsObligated');
+    expectNone(everything, markersOf(raw));
+  });
+});
+
+describe('a broken answer', () => {
+  const HELD = 'zyxPage@example.edu, 206-555-0127, zyxStreet';
+
+  it.each([
+    ['a page with status 500', () => webPage(500, HELD)],
+    ['a page with status 403', () => webPage(403, HELD)],
+    ['a page with status 200', () => webPage(200, HELD)],
+    ['plain text with status 429', () => new Response(HELD, { status: 429 })],
+    ['malformed JSON', () => new Response(`{"response": {"award": [{"piEmail": "${HELD}" oops`)],
+    ['text that is no JSON at all', () => new Response(HELD)],
+    ['JSON of another shape', () => Response.json({ error: HELD })],
+    [
+      'an award without its status',
+      () => Response.json(awardsBody([rawAward({ activeAwd: undefined, piEmail: HELD })])),
+    ],
+    [
+      'a notification of an unknown kind',
+      () => notification('AwardAPI-900', `Failed for {${HELD}}`),
+    ],
+    ['a notification about a value', () => notification('AwardAPI-004', `Bad value ${HELD}`)],
+    ['a notification about a parameter', () => notification('AwardAPI-002', `Bad {id} ${HELD}`)],
+    [
+      'a network error',
+      (request: Request) => {
+        throw new TypeError(`Malformed_HTTP_Response fetching "${request.url}&contact=zyxUrl"`);
+      },
+    ],
+  ])('is an error that repeats nothing of %s', async (_case, respond) => {
+    const { everything, isError } = await everythingFrom(respond);
+    expect(isError).toBe(true);
+    expectNone(everything, [...markersOf(HELD), 'zyxUrl']);
+  });
+
+  it('is logged without the address of the request', async () => {
+    await everythingFrom(() => webPage(500));
+    expect(logged.length).toBeGreaterThan(0);
+    expect(inspect(logged, { depth: 6, maxStringLength: null })).not.toMatch(
+      /awards\.json\?|id=2400001/,
+    );
+  });
+});

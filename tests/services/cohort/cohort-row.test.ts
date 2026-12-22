@@ -1,0 +1,135 @@
+/**
+ * @fileoverview Tests for what an analysis keeps of an award row.
+ * @module tests/services/cohort/cohort-row.test
+ */
+
+import { describe, expect, it } from 'vitest';
+import { type RawAward, rawAward, rawFellow } from '../../helpers/award-rows.js';
+import { cohortRow } from '../../helpers/cohort-rows.js';
+
+describe('an award to an organization', () => {
+  it('keeps its number, date, type, codes, names, and money', () => {
+    expect(cohortRow(rawAward())).toMatchObject({
+      awardDate: '2024-07-15',
+      awardee: { kind: 'organization', name: 'Northfield State University', uei: 'ABCDEFGHJKL1' },
+      awardType: 'Standard Grant',
+      directorate: { code: '06000000', name: 'GEO: Directorate for Geosciences' },
+      division: { code: '06040000', name: 'OCE: Division Of Ocean Sciences' },
+      id: '2400001',
+      managingProgram: '165000',
+      money: {
+        obligatedCents: 50_000_000,
+        years: [
+          { cents: 30_000_000, fiscalYear: 2024 },
+          { cents: 20_000_000, fiscalYear: 2025 },
+        ],
+      },
+      programNames: 'BIOLOGICAL OCEANOGRAPHY',
+      state: 'WA',
+      terminated: false,
+    });
+  });
+
+  it('with only the fields NSF always sends has nothing made up', () => {
+    const row = cohortRow({
+      activeAwd: 'true',
+      // Without an address the award would be taken for a person's.
+      awardeeAddress: '100 COLLEGE WAY',
+      id: '2400001',
+      title: 'Reef survey',
+      transType: 'Contract',
+    });
+    expect(row).toMatchObject({
+      awardee: { kind: 'organization' },
+      awardType: 'Contract',
+      id: '2400001',
+      terminated: false,
+    });
+    expect(row.awardee).not.toHaveProperty('name');
+    expect(row.awardee).not.toHaveProperty('uei');
+    for (const absent of [
+      row.awardDate,
+      row.directorate.code,
+      row.directorate.name,
+      row.division.code,
+      row.division.name,
+      row.managingProgram,
+      row.money?.obligatedCents,
+      row.state,
+    ])
+      expect(absent).toBeUndefined();
+    expect(row.money?.years).toEqual([]);
+  });
+
+  it.each<[RawAward, string | undefined]>([
+    [{ divAbbr: '' }, 'Division Of Ocean Sciences'],
+    [{ orgLongName2: '' }, 'OCE'],
+    [{ divAbbr: '', orgLongName2: '' }, undefined],
+  ])('with %j names its division %s', (overrides, name) => {
+    const { division } = cohortRow(rawAward(overrides));
+    expect(division.code).toBe('06040000');
+    expect(division.name).toBe(name);
+  });
+
+  it('reads codes in one case, so that both spellings are one group', () => {
+    const row = cohortRow(
+      rawAward({ awardeeStateCode: 'wa', managingPec: '017y00', progEleCode: '017y00,017Y00' }),
+    );
+    expect(row).toMatchObject({
+      managingProgram: '017Y00',
+      elementCodes: '017Y00',
+      state: 'WA',
+    });
+  });
+
+  it.each([
+    ['37', true],
+    ['12', false],
+    ['', false],
+  ])('with status code "%s" is terminated: %s', (awdSpAttnCode, terminated) => {
+    expect(cohortRow(rawAward({ awdSpAttnCode })).terminated).toBe(terminated);
+  });
+
+  it.each<RawAward>([
+    { fundsObligated: ['FY 2024 = $300,000.00', 'FY 2025: 200000'] },
+    { fundsObligatedAmt: 'pending' },
+    { fundsObligated: 'FY 2024 = $300,000.00' },
+  ])('with %j has unknown money, not a part of it', (overrides) => {
+    const row = cohortRow(rawAward(overrides));
+    expect(row.id).toBe('2400001');
+    expect(row.money).toBeUndefined();
+  });
+});
+
+describe('an award to a person', () => {
+  it.each<[string, RawAward]>([
+    ['a fellow', {}],
+    ['a fellow with an address', { awardeeAddress: '12 HOLLOW LANE' }],
+    [
+      'a fellow whose surname is not in the awardee name',
+      { awardeeAddress: '12 HOLLOW LANE', awardeeName: 'Marisol V.' },
+    ],
+    [
+      'an award of another type in the name of its investigator',
+      { awardeeAddress: '12 HOLLOW LANE', transType: 'Standard Grant' },
+    ],
+    [
+      'an award of another type without an address',
+      { awardeeName: 'Individual Award', transType: 'Standard Grant' },
+    ],
+  ])('from %s keeps the state, and neither home city nor district', (_case, overrides) => {
+    const row = cohortRow(rawFellow(overrides));
+    expect(row).toMatchObject({ awardee: { kind: 'person' }, state: 'VT' });
+    expect(JSON.stringify(row)).not.toMatch(/HOLLOW|VT00/i);
+  });
+
+  it('is not what a fellowship to an organization with a UEI is', () => {
+    const row = cohortRow(rawAward({ transType: 'Fellowship Award' }));
+    expect(row.awardee).toMatchObject({ kind: 'organization', uei: 'ABCDEFGHJKL1' });
+  });
+});
+
+it('keeps no contact detail', () => {
+  const rows = JSON.stringify([cohortRow(rawAward()), cohortRow(rawFellow())]);
+  expect(rows).not.toMatch(/@|COLLEGE WAY|99999|555010/);
+});
