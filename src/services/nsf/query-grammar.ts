@@ -4,26 +4,51 @@
  * @module services/nsf/query-grammar
  */
 
+import {
+  asksFor,
+  countSmallDigits,
+  isBareWord,
+  otherSpellings,
+  searchableText,
+} from './spellings.js';
+
+/** A piece of the query as NSF gets it, and as the caller typed it. */
+interface Typed {
+  text: string;
+  typed: string;
+}
+
 /** One side of an OR: every `include` term must match and no `exclude` term may. */
 interface Alternative {
-  exclude: string[];
-  include: string[];
+  exclude: Typed[];
+  include: Typed[];
+}
+
+/** What NSF can answer: awards that hold every term of any match, and none of those left out. */
+interface NsfQuery {
+  leftOut: Typed[];
+  matches: Typed[][];
 }
 
 type Expression =
-  | { type: 'term'; term: string }
+  | { type: 'term'; term: Typed }
   | { type: 'not'; operand: Expression }
   | { type: 'and' | 'or'; operands: Expression[] };
 
+/** A query as NSF takes it. */
+export interface RewrittenQuery {
+  /** What is sent for the words the caller chose, without other spellings of them. */
+  asWritten: string;
+  /** Whether some match needs more than one term, so fewer words could find more. */
+  joinsTerms: boolean;
+  notices: string[];
+  ok: true;
+  sent: string;
+}
+
 /** The query to send, or why it can't be expressed. */
 type QueryRewrite =
-  | {
-      ok: true;
-      /** Whether some match needs more than one term, so fewer words could find more. */
-      joinsTerms: boolean;
-      notices: string[];
-      sent: string;
-    }
+  | RewrittenQuery
   | {
       ok: false;
       /** Queries quoted in `message` for the caller to send back. */
@@ -45,6 +70,13 @@ const LOWER_CASE_OPERATORS = new Map([
   ['not', 'Lower-case "not" was searched as a word; write NOT to leave a term out.'],
 ]);
 
+/** A wildcard in a phrase. A question mark after its last word is punctuation there. */
+const QUOTED_WILDCARD = /^".*(?:\*|\?[\p{L}\p{N}])/u;
+const QUOTED_WILDCARD_NOTICE =
+  'NSF ignores * and ? inside quotes, so "deep learn*" finds only the exact words deep learn. Write a word with a wildcard outside the quotes.';
+
+const AFTER_A_NUMBER = 'NSF drops a small digit that follows a number, so 10⁶ is searched as 10.';
+
 /** Carries a refusal out of the recursive parser to {@link rewriteQuery}. */
 class Refusal extends Error {
   readonly literals: string[];
@@ -60,16 +92,24 @@ export function rewriteQuery(query: string): QueryRewrite {
     if (query.length > MAX_QUERY_LENGTH) throw new Refusal(TOO_LONG);
     const tokens = tokenize(query);
     const alternatives = expand(parse(tokens), false);
-    checkExclusions(alternatives);
-    const sent = emit(alternatives);
-    if (sent.length > MAX_QUERY_LENGTH) throw new Refusal(TOO_LONG);
+    const written = toNsfQuery(alternatives);
+    if (written.matches.flat().every(findsNothing)) throw new Refusal(MISSING_TERM);
+    const asWritten = emit(written);
+    if (asWritten.length > MAX_QUERY_LENGTH) throw new Refusal(TOO_LONG);
+    const spelled = addSpellings(written);
     return {
       ok: true,
-      joinsTerms: alternatives.some(({ include }) => include.length > 1),
-      notices: [...LOWER_CASE_OPERATORS]
-        .filter(([word]) => tokens.some((token) => isLowerCaseOperator(token, word)))
-        .map(([, notice]) => notice),
-      sent,
+      asWritten,
+      joinsTerms: written.matches.some((terms) => terms.length > 1),
+      notices: [
+        ...[...LOWER_CASE_OPERATORS]
+          .filter(([word]) => tokens.some(({ text }) => isLowerCaseOperator(text, word)))
+          .map(([, notice]) => notice),
+        ...(tokens.some(({ text }) => QUOTED_WILDCARD.test(text)) ? [QUOTED_WILDCARD_NOTICE] : []),
+        ...smallDigitNotices(written),
+        ...spelled.notices,
+      ],
+      sent: emit(spelled.query),
     };
   } catch (error) {
     if (error instanceof Refusal)
@@ -82,34 +122,54 @@ function isLowerCaseOperator(token: string, word: string): boolean {
   return token !== word.toUpperCase() && token.toLowerCase() === word;
 }
 
+/** What became of small digits. A term to leave out can't make an award go missing. */
+function smallDigitNotices({ leftOut, matches }: NsfQuery): string[] {
+  const terms = [...matches.flat(), ...leftOut];
+  const isFullSize = ({ text, typed }: Typed) => countSmallDigits(typed) > countSmallDigits(text);
+  const outcome = matches.flat().some(isFullSize) ? 'be missing' : 'still be found';
+  return [
+    ...(terms.some(isFullSize)
+      ? [
+          `NSF drops small digits, so this search wrote them full size, as CO2 for CO₂. An award whose own text has CO₂ is indexed as CO and can ${outcome} here.`,
+        ]
+      : []),
+    ...(terms.some(({ text }) => countSmallDigits(text) > 0) ? [AFTER_A_NUMBER] : []),
+  ];
+}
+
 /** Phrases with their quotes, parentheses, and words. */
-function tokenize(query: string): string[] {
+function tokenize(query: string): Typed[] {
   const text = query.replace(/[“”„‟]/g, '"').replace(/[\s\\]+/g, ' ');
   if (text.split('"').length % 2 === 0)
     throw new Refusal('query has a double quote without its partner. Close or remove it.');
-  return text.match(/"[^"]*"|[()]|[^\s()"]+/g) ?? [];
+  const tokens: string[] = text.match(/"[^"]*"|[()]|[^\s()"]+/g) ?? [];
+  return tokens.map((typed) => ({ text: searchableText(typed), typed }));
 }
 
+/** Whether a term is only a fraction sign or the like: a number to Unicode, and no term to NSF. */
+const findsNothing = ({ text }: Typed) => !/[\p{L}\p{Nd}\p{Nl}]/u.test(text);
+
 /** The term to send for one token, or `undefined` for a token with nothing to search. */
-function toTerm(token: string): string | undefined {
-  if (/^[*?]+$/.test(token))
+function toTerm({ text, typed }: Typed): Typed | undefined {
+  if (/^[*?]+$/.test(typed))
     throw new Refusal(
       'query has a wildcard on its own. Attach * or ? to a word, as in climat*, or remove it.',
     );
-  if (!/[\p{L}\p{N}]/u.test(token)) return;
-  if (token.startsWith('"') || /^[\p{L}\p{N}*?]+$/u.test(token)) return token;
-  if (token.startsWith('-'))
+  if (!/[\p{L}\p{N}]/u.test(text)) return;
+  if (text.startsWith('"') || isBareWord(text)) return { text, typed };
+  if (typed.startsWith('-'))
     throw new Refusal('query has a word that starts with a hyphen. To leave a word out, use NOT.');
-  if (/[*?]/.test(token))
+  if (/[*?]/.test(text))
     throw new Refusal(
       'query has a wildcard in a word that also holds punctuation, which NSF splits apart. Use * and ? only in a word of letters and digits.',
     );
-  return `"${token}"`;
+  return { text: `"${text}"`, typed: `"${typed}"` };
 }
 
 /** Recursive descent over `or := and ("OR" and)*`, `and := unary (("AND")? unary)*`. */
-function parse(tokens: string[]): Expression {
+function parse(tokens: Typed[]): Expression {
   let position = 0;
+  const next = () => tokens[position]?.text;
 
   const combine = (type: 'and' | 'or', operands: Expression[]): Expression => {
     const [first] = operands;
@@ -121,7 +181,7 @@ function parse(tokens: string[]): Expression {
 
   const parseOr = (): Expression => {
     const operands = [parseAnd()];
-    while (tokens[position] === 'OR') {
+    while (next() === 'OR') {
       position++;
       operands.push(parseAnd());
     }
@@ -130,29 +190,33 @@ function parse(tokens: string[]): Expression {
 
   const parseAnd = (): Expression => {
     const operands: Expression[] = [];
-    while (!endsGroup(tokens[position])) {
-      if (tokens[position]?.toLowerCase() === 'and') {
+    while (!endsGroup(next())) {
+      if (next()?.toLowerCase() === 'and') {
         position++;
-        if (operands.length === 0 || endsGroup(tokens[position])) throw new Refusal(MISSING_TERM);
+        if (operands.length === 0 || endsGroup(next())) throw new Refusal(MISSING_TERM);
         continue;
       }
       const operand = parseUnary();
       if (operand) operands.push(operand);
     }
-    return combine('and', operands);
+    // `½ inch` would find nothing, and `climate OR ½` finds climate.
+    const findable = operands.filter(
+      (operand) => operand.type !== 'term' || !findsNothing(operand.term),
+    );
+    return combine('and', findable.length > 0 ? findable : operands);
   };
 
   const parseUnary = (): Expression | undefined => {
     const token = tokens[position++];
     if (token === undefined) return;
-    if (token === 'NOT') {
-      const operand = endsGroup(tokens[position]) ? undefined : parseUnary();
+    if (token.text === 'NOT') {
+      const operand = endsGroup(next()) ? undefined : parseUnary();
       if (!operand) throw new Refusal(MISSING_TERM);
       return { type: 'not', operand };
     }
-    if (token === '(') {
+    if (token.text === '(') {
       const group = parseOr();
-      if (tokens[position++] !== ')') throw new Refusal(UNBALANCED_PARENTHESIS);
+      if (tokens[position++]?.text !== ')') throw new Refusal(UNBALANCED_PARENTHESIS);
       return group;
     }
     const term = toTerm(token);
@@ -189,8 +253,8 @@ function product(left: Alternative[], right: Alternative[]): Alternative[] {
   return limited(
     left.flatMap((a) =>
       right.map((b) => ({
-        exclude: unique([...a.exclude, ...b.exclude]),
-        include: unique([...a.include, ...b.include]),
+        exclude: uniqueTerms([...a.exclude, ...b.exclude]),
+        include: uniqueTerms([...a.include, ...b.include]),
       })),
     ),
   );
@@ -202,29 +266,113 @@ function limited(alternatives: Alternative[]): Alternative[] {
 }
 
 /** NSF can exclude a term only from the whole result, so every alternative must exclude the same. */
-function checkExclusions(alternatives: Alternative[]): void {
+function toNsfQuery(alternatives: Alternative[]): NsfQuery {
   if (alternatives.some(({ include }) => include.length === 0))
     throw new Refusal(
       'query says only what to leave out, on its own or on one side of OR. Add a word to find there, as in climate NOT policy.',
     );
-  const excluded = unique(alternatives.flatMap(({ exclude }) => exclude));
-  const misplaced = excluded.find((term) => alternatives.some((a) => !a.exclude.includes(term)));
-  if (misplaced === undefined) return;
+  const excluded = uniqueTerms(alternatives.flatMap(({ exclude }) => exclude));
+  const leavesOut = ({ exclude }: Alternative, term: Typed) =>
+    exclude.some(({ text }) => text === term.text);
+  const misplaced = excluded.find((term) => alternatives.some((a) => !leavesOut(a, term)));
+  if (misplaced === undefined)
+    return { leftOut: excluded, matches: alternatives.map(({ include }) => include) };
   const anyOf = (some: Alternative[]) =>
-    unique(some.map(({ include }) => include.join(' '))).join(' OR ');
-  const scope = anyOf(alternatives.filter(({ exclude }) => exclude.includes(misplaced)));
-  const suggestion = `(${anyOf(alternatives)}) ${excluded.map((term) => `NOT ${term}`).join(' ')}`;
+    unique(some.map(({ include }) => include.map(({ typed }) => typed).join(' '))).join(' OR ');
+  const scope = anyOf(alternatives.filter((a) => leavesOut(a, misplaced)));
+  const words = excluded.map(({ typed }) => typed);
+  const suggestion = `(${anyOf(alternatives)}) ${words.map((word) => `NOT ${word}`).join(' ')}`;
   const problem =
     scope === anyOf(alternatives)
-      ? `NSF cannot leave out only the awards that hold ${excluded.join(' and ')} together. To leave out awards with any of them, write`
-      : `NOT ${misplaced} applies only to ${scope} here. To exclude ${excluded.length === 1 ? 'it' : 'every NOT term'} from every match, write`;
+      ? `NSF cannot leave out only the awards that hold ${words.join(' and ')} together. To leave out awards with any of them, write`
+      : `NOT ${misplaced.typed} applies only to ${scope} here. To exclude ${words.length === 1 ? 'it' : 'every NOT term'} from every match, write`;
   throw new Refusal(`${problem} ${suggestion}.`, [suggestion]);
 }
 
-function emit(alternatives: Alternative[]): string {
-  const included = unique(alternatives.map(({ include }) => include.join(' AND '))).join(' OR ');
-  const excluded = alternatives[0]?.exclude.map((term) => ` NOT ${term}`).join('') ?? '';
-  return included + excluded;
+/**
+ * Asks for other spellings of every term while the query stays in its limits, the likeliest of each
+ * term first. A spelling that the query leaves out is not searched, and one that it asks for is not
+ * left out, so `resume NOT résumé` still finds awards.
+ */
+function addSpellings(written: NsfQuery): { notices: string[]; query: NsfQuery } {
+  const { leftOut } = written;
+  const searched = uniqueTerms(written.matches.flat());
+  const notSearched: string[] = [];
+  const notLeftOut: string[] = [];
+  const steps = [
+    ...leftOut.map((term) => ({
+      missed: notLeftOut,
+      others: otherSpellings(term.text, term.typed).filter(
+        (other) => !searched.some(({ text }) => asksFor(text, other)),
+      ),
+      respell: (query: NsfQuery, text: string) => ({
+        ...query,
+        leftOut: uniqueTerms([...query.leftOut, { ...term, text }]),
+      }),
+    })),
+    ...searched.map((term) => ({
+      missed: notSearched,
+      others: otherSpellings(term.text, term.typed).filter(
+        (other) => !leftOut.some(({ text }) => asksFor(other, text)),
+      ),
+      respell: (query: NsfQuery, text: string) => ({
+        ...query,
+        matches: uniqueMatches([...query.matches, ...respelled(query.matches, term, text)]),
+      }),
+    })),
+  ];
+
+  let query = written;
+  const most = Math.max(...steps.map(({ others }) => others.length));
+  for (let rank = 0; rank < most; rank++)
+    for (const { missed, others, respell } of steps) {
+      const other = others[rank];
+      if (other === undefined) continue;
+      const longer = respell(query, other);
+      if (longer.matches.length <= MAX_ALTERNATIVES && emit(longer).length <= MAX_QUERY_LENGTH)
+        query = longer;
+      else missed.push(other);
+    }
+
+  const missing = [
+    notSearched.length > 0 && `Not searched: ${notSearched.join(', ')}.`,
+    notLeftOut.length > 0 && `Not left out: ${notLeftOut.join(', ')}.`,
+  ].filter(Boolean);
+  return {
+    notices:
+      missing.length > 0
+        ? [`There was no room to ask NSF for every spelling. ${missing.join(' ')}`]
+        : [],
+    query,
+  };
+}
+
+/** The matches that need `term`, with it spelled as `text`. */
+function respelled(matches: Typed[][], term: Typed, text: string): Typed[][] {
+  return matches
+    .filter((terms) => terms.some((each) => each.text === term.text))
+    .map((terms) =>
+      uniqueTerms(terms.map((each) => (each.text === term.text ? { ...term, text } : each))),
+    );
+}
+
+function emit({ leftOut, matches }: NsfQuery): string {
+  const excluded = leftOut.map(({ text }) => ` NOT ${text}`);
+  return uniqueMatches(matches).map(allOf).join(' OR ') + excluded.join('');
+}
+
+const allOf = (terms: Typed[]) => terms.map(({ text }) => text).join(' AND ');
+
+function uniqueMatches(matches: Typed[][]): Typed[][] {
+  return [...new Map(matches.map((terms) => [allOf(terms), terms])).values()];
+}
+
+/** One term for each text. Of two, the one typed in other characters has more spellings to give. */
+function uniqueTerms(terms: Typed[]): Typed[] {
+  const byText = new Map<string, Typed>();
+  for (const term of terms)
+    if (!byText.has(term.text) || term.typed !== term.text) byText.set(term.text, term);
+  return [...byText.values()];
 }
 
 function unique<T>(values: T[]): T[] {

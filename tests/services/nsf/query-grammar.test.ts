@@ -41,9 +41,9 @@ describe('rewriteQuery', () => {
     it.each([
       ['a word', 'coral', 'coral'],
       ['wildcards in a word', 'climat* ?cean', 'climat* AND ?cean'],
-      ['letters outside ASCII', 'Müller café', 'Müller AND café'],
+      ['letters outside ASCII', 'Ωmega йод', 'Ωmega AND йод'],
       ['a slash', 'AI/ML', '"AI/ML"'],
-      ['an apostrophe', "Alzheimer's disease", '"Alzheimer\'s" AND disease'],
+      ['an apostrophe beside a digit', "5'-UTR", '"5\'-UTR"'],
       ['a plus sign', 'C++ compilers', '"C++" AND compilers'],
       ['curly quotes', '“deep learning” ice', '"deep learning" AND ice'],
       ['a token without a letter or digit', 'R & D policy', 'R AND D AND policy'],
@@ -52,6 +52,312 @@ describe('rewriteQuery', () => {
       ['an operator inside a phrase', '"search AND rescue"', '"search AND rescue"'],
     ])('handles %s', (_case, query, expected) => {
       expect(sent(query)).toBe(expected);
+    });
+  });
+
+  describe('characters', () => {
+    it.each([
+      ['a subscript', 'CO₂', 'CO2'],
+      ['subscripts in and at the end of a word', 'H₂O₂', 'H2O2'],
+      ['several small digits together', 'C₆₀', 'C60'],
+      ['small digits before a letter', '²³⁸U', '238U'],
+      ['a small digit and a small sign', 'Ca²⁺', '"Ca2⁺"'],
+      ['a small digit after a small sign', '10⁻⁶ cm⁻¹', '"10⁻6" AND "cm⁻1"'],
+      ['a small digit in a phrase', '"CO₂ capture"', '"CO2 capture"'],
+      ['a small digit before a wildcard', 'CO₂*', 'CO2*'],
+      ['full-width letters', 'ＤＮＡ', 'DNA'],
+      ['letters of a mathematical font', '𝐃𝐍𝐀 𝟏𝟎', 'DNA AND 10'],
+      ['a Roman numeral of one character', 'type Ⅳ', 'type AND IV'],
+      ['a trademark sign', 'Java™', 'Java'],
+      ['a trademark sign before a wildcard', 'Java™*', 'Java*'],
+      ['the other two signs in a phrase', '"Teflon® coating©"', '"Teflon coating"'],
+      ['a sign on its own', 'Java ™ coffee', 'Java AND coffee'],
+      ['a sign before a hyphen', 'Teflon ®-based', 'Teflon AND "-based"'],
+      ['a sign before a lone wildcard', 'Teflon ™*', 'Teflon'],
+      ['a fraction on its own', '½ inch', 'inch'],
+      ['a fraction in quotes', '"½" inch', 'inch'],
+      ['a full-width operator', 'coral ＯＲ kelp', 'coral OR kelp'],
+      ['a group', '(CO₂ OR methane) soil', 'CO2 AND soil OR methane AND soil'],
+      ['a word to leave out', 'climate NOT CO₂', 'climate NOT CO2'],
+      ['full-width digits before a small one', '１０⁶ cells', '10⁶ AND cells'],
+      ['every form together', '"CO₂™ ＤＮＡ" OR 10⁶', '"CO2 DNA" OR 10⁶'],
+    ])('rewrites %s', (_case, query, expected) => {
+      expect(sent(query)).toBe(expected);
+    });
+
+    it.each([
+      ['a small digit after a number', '10⁶ cells', '10⁶ AND cells'],
+      ['a fraction after a number', '1½ inch', '1½ AND inch'],
+      // It finds nothing there, and takes nothing away.
+      ['a fraction beside OR', 'climate OR ½', 'climate OR ½'],
+      ['a fraction in a group', '(climate OR "½") policy', 'climate AND policy OR "½" AND policy'],
+      ['a fraction after NOT', 'climate NOT ½', 'climate NOT ½'],
+      ['an ellipsis', 'coral… reef', '"coral…" AND reef'],
+      ['a no-break hyphen', 'machine\u2011learning', '"machine\u2011learning"'],
+      ['full-width quotes', '＂deep learning＂', '"＂deep" AND "learning＂"'],
+      [
+        'full-width parentheses',
+        '（climate OR ocean） policy',
+        '"（climate" OR "ocean）" AND policy',
+      ],
+      ['a full-width parenthesis in a word', 'climate（change', '"climate（change"'],
+      ['a digit in parentheses of one character', 'step⑴', 'step⑴'],
+      ['letters of another script', '한국 정책', '한국 AND 정책'],
+    ])('keeps %s', (_case, query, expected) => {
+      expect(sent(query)).toBe(expected);
+    });
+
+    it.each(['½', '¼ ¾', '¼ OR ¾', '(½)', '"½"', '™', '⑴'])(
+      'finds nothing to search in %s',
+      (query) => {
+        expect(refusal(query).message).toMatch(/^query is missing a word to search\./);
+      },
+    );
+
+    it('quotes the words of a misplaced NOT as they were typed', () => {
+      const { literals, message } = refusal('CO₂ OR Ca²⁺ OR "Java™ code" NOT H₂O');
+      expect(literals).toEqual(['(CO₂ OR "Ca²⁺" OR "Java™ code") NOT H₂O']);
+      expect(message).toContain('NOT H₂O applies only to "Java™ code" here.');
+      expect(sent(literals[0] ?? '')).toBe('CO2 OR "Ca2⁺" OR "Java code" NOT H2O');
+    });
+
+    it('measures the query as sent, which a rewritten letter can make longer', () => {
+      const given = `${'a'.repeat(1_497)}ﬃ`;
+      expect(sent(given)).toBe(`${'a'.repeat(1_497)}ffi`);
+      expect(refusal(`a${given}`).message).toMatch(/1,500 characters once written out for NSF/);
+    });
+
+    const FULL_SIZE =
+      'NSF drops small digits, so this search wrote them full size, as CO2 for CO₂. An award whose own text has CO₂ is indexed as CO and can be missing here.';
+    const FULL_SIZE_LEFT_OUT =
+      'NSF drops small digits, so this search wrote them full size, as CO2 for CO₂. An award whose own text has CO₂ is indexed as CO and can still be found here.';
+    const AFTER_A_NUMBER =
+      'NSF drops a small digit that follows a number, so 10⁶ is searched as 10.';
+    it.each([
+      ['CO₂', [FULL_SIZE]],
+      ['climate OR "CO₂ capture"', [FULL_SIZE]],
+      ['CO₂ NOT H₂O', [FULL_SIZE]],
+      ['climate NOT CO₂', [FULL_SIZE_LEFT_OUT]],
+      ['10⁶ cells', [AFTER_A_NUMBER]],
+      ['climate NOT 10⁶', [AFTER_A_NUMBER]],
+      ['CO₂ 10⁶', [FULL_SIZE, AFTER_A_NUMBER]],
+      ['１０⁶', [AFTER_A_NUMBER]],
+      ['CO2', []],
+      ['ＤＮＡ', []],
+      ['１０', []],
+      ['Java™', []],
+      ['½ inch', []],
+      ['1½ inch', []],
+    ])('has for %s the notices %j', (query, notices) => {
+      expect(rewriteQuery(query)).toMatchObject({ notices, ok: true });
+    });
+  });
+
+  describe('spellings', () => {
+    it.each([
+      ['an accent', 'café', 'café OR cafe'],
+      ['a German accent', 'Schrödinger', 'Schrödinger OR Schrodinger OR Schroedinger'],
+      [
+        'an accent in a phrase',
+        '"Schrödinger equation"',
+        '"Schrödinger equation" OR "Schrodinger equation" OR "Schroedinger equation"',
+      ],
+      ['an accent before a wildcard', 'Schröd*', 'Schröd* OR Schrod* OR Schroed*'],
+      ['two accents in a phrase', '"Erdős Rényi"', '"Erdős Rényi" OR "Erdos Renyi"'],
+      [
+        'two words with accents',
+        'Müller café',
+        'Müller AND café OR Muller AND café OR Müller AND cafe OR Muller AND cafe OR Mueller AND café OR Mueller AND cafe',
+      ],
+      ['a letter that is no accent', 'Łojasiewicz', 'Łojasiewicz OR Lojasiewicz'],
+      [
+        'letters that stand for two',
+        'Straße Ærø',
+        'Straße AND Ærø OR Strasse AND Ærø OR Straße AND Aero OR Strasse AND Aero',
+      ],
+      ['an accent of its own', 'Schro\u0308dinger', 'Schrödinger OR Schrodinger OR Schroedinger'],
+      ['a typed apostrophe', "Alzheimer's", '"Alzheimer\'s" OR "Alzheimer’s" OR "Alzheimer s"'],
+      ['a curly apostrophe', 'Alzheimer’s', '"Alzheimer’s" OR "Alzheimer\'s" OR "Alzheimer s"'],
+      [
+        'an apostrophe in a phrase',
+        '"Alzheimer’s disease"',
+        '"Alzheimer’s disease" OR "Alzheimer\'s disease" OR "Alzheimer s disease"',
+      ],
+      [
+        'an apostrophe and an accent',
+        'Poincaré’s',
+        '"Poincaré’s" OR "Poincare\'s" OR "Poincaré\'s" OR "Poincare’s" OR "Poincare s" OR "Poincaré s"',
+      ],
+      [
+        'an apostrophe that is a letter',
+        'Hawaiʻi',
+        'Hawaiʻi OR "Hawai\'i" OR "Hawai’i" OR "Hawai i"',
+      ],
+      ['a ligature', 'scientiﬁc', 'scientific OR scientiﬁc'],
+      ['a ligature and a small digit', 'eﬃcient-CO₂', '"efficient-CO2" OR "eﬃcient-CO2"'],
+      ['a ligature and an accent', 'ﬁancé', 'fiancé OR fiance OR ﬁancé'],
+      ['the micro sign', '10 µm', '10 AND µm OR 10 AND μm'],
+      ['the Greek letter for it', 'μm', 'μm OR µm'],
+      ['an accent beside another word', 'Dirac OR Möbius', 'Dirac OR Möbius OR Mobius OR Moebius'],
+      ['one letter in a phrase', '"2 Å"', '"2 Å" OR "2 A"'],
+    ])('asks for the others of %s', (_case, query, expected) => {
+      expect(sent(query)).toBe(expected);
+    });
+
+    it.each(["'", '’', '‘', 'ʼ', 'ʻ', '′', '´', '`', '＇'])(
+      'reads %s between two letters as an apostrophe',
+      (mark) => {
+        const asked = sent(`Alzheimer${mark}s`).split(' OR ');
+        for (const spelling of ['"Alzheimer\'s"', '"Alzheimer’s"', '"Alzheimer s"'])
+          expect(asked).toContain(spelling);
+      },
+    );
+
+    it.each([
+      ["5'-UTR", '"5\'-UTR"'],
+      ['5′UTR', '"5′UTR"'],
+      ['‘climate’', '"‘climate’"'],
+      ["researchers' code", '"researchers\'" AND code'],
+      ['한국', '한국'],
+      ['йод', 'йод'],
+      ['Έρευνα', 'Έρευνα'],
+      // Most awards hold the word a.
+      ['5 Å resolution', '5 AND Å AND resolution'],
+      ['Å*', 'Å*'],
+      // NSF takes no wildcard beside an apostrophe.
+      ['Hawaiʻi*', 'Hawaiʻi*'],
+    ])('has no other of %s', (query, expected) => {
+      expect(rewriteQuery(query)).toMatchObject({ notices: [], sent: expected });
+    });
+
+    it.each([
+      [
+        'both spellings',
+        'Schrödinger OR Schrodinger',
+        'Schrödinger OR Schrodinger OR Schroedinger',
+      ],
+      ['both apostrophes', "plan's OR plan’s", '"plan\'s" OR "plan’s" OR "plan s"'],
+      ['both in one match', 'café cafe', 'café AND cafe OR cafe'],
+      ['a ligature and its letters', 'scientiﬁc OR scientific', 'scientific OR scientiﬁc'],
+      ['the letters of a ligature first', 'scientific OR scientiﬁc', 'scientific OR scientiﬁc'],
+    ])('asks once for each when the caller wrote %s', (_case, query, expected) => {
+      expect(sent(query)).toBe(expected);
+    });
+
+    describe('of a word to leave out', () => {
+      it.each([
+        [
+          'are left out too',
+          'cancer NOT Schrödinger',
+          'cancer NOT Schrödinger NOT Schrodinger NOT Schroedinger',
+        ],
+        ['are left out once', 'cv NOT résumé NOT resume', 'cv NOT résumé NOT resume'],
+        ['stay when asked for', 'resume NOT résumé', 'resume NOT résumé'],
+        [
+          'stay when asked for in a phrase',
+          '"resume writing" NOT résumé',
+          '"resume writing" NOT résumé',
+        ],
+        ['stay when asked for by a wildcard', 'resum* NOT résumé', 'resum* NOT résumé'],
+        ['stay when they would match by a wildcard', 'resume NOT résum*', 'resume NOT résum*'],
+        ['stay when asked for in capitals', '(RESUME OR cv) NOT résumé', 'RESUME OR cv NOT résumé'],
+        [
+          'go when only a longer word is asked for',
+          'resumes NOT résumé',
+          'resumes NOT résumé NOT resume',
+        ],
+        [
+          'go when only a part is asked for',
+          'resume NOT "résumé writing"',
+          'resume NOT "résumé writing" NOT "resume writing"',
+        ],
+        ['are not searched', 'résumé NOT resume', 'résumé NOT resume'],
+        ['are not searched in another case', 'Hölder NOT holder', 'Hölder OR Hoelder NOT holder'],
+        [
+          'are not searched in a phrase',
+          '"résumé writing" NOT resume',
+          '"résumé writing" NOT resume',
+        ],
+      ])('%s: %s', (_case, query, expected) => {
+        expect(sent(query)).toBe(expected);
+      });
+    });
+
+    it('are left to the suggestion of a refusal, which keeps the words as typed', () => {
+      const { literals } = refusal('Schrödinger OR Dirac NOT Möbius');
+      expect(literals).toEqual(['(Schrödinger OR Dirac) NOT Möbius']);
+    });
+
+    describe('without room for all', () => {
+      const NO_ROOM = 'There was no room to ask NSF for every spelling.';
+
+      it('take plain letters for every word first, and name the rest', () => {
+        const result = rewriteQuery('naïve café résumé rôle élan fiancé');
+        expect(result).toMatchObject({
+          notices: [`${NO_ROOM} Not searched: elan, fiance.`],
+          ok: true,
+        });
+        const asked = sent('naïve café résumé rôle élan fiancé').split(' OR ');
+        expect(asked).toHaveLength(16);
+        expect(asked[0]).toBe('naïve AND café AND résumé AND rôle AND élan AND fiancé');
+        expect(asked).toContain('naive AND cafe AND resume AND role AND élan AND fiancé');
+      });
+
+      it('take plain letters before German ones', () => {
+        const result = rewriteQuery('Müller Schrödinger Möbius Hölder');
+        expect(result).toMatchObject({
+          notices: [`${NO_ROOM} Not searched: Schroedinger, Moebius, Hoelder.`],
+        });
+      });
+
+      it('leave a query of 32 alternatives as it was typed', () => {
+        const typed = words(32).map((word) => `é${word}`);
+        const result = rewriteQuery(typed.join(' OR '));
+        expect(result).toMatchObject({
+          notices: [
+            `${NO_ROOM} Not searched: ${typed.map((word) => word.replaceAll('é', 'e')).join(', ')}.`,
+          ],
+          ok: true,
+          sent: typed.join(' OR '),
+        });
+      });
+
+      it('fill the last alternative', () => {
+        const typed = words(31).join(' OR ');
+        expect(rewriteQuery(`${typed} OR café`)).toMatchObject({
+          notices: [`${NO_ROOM} Not searched: cafe.`],
+        });
+        const query = `${words(30).join(' OR ')} OR café`;
+        expect(rewriteQuery(query)).toMatchObject({ notices: [], sent: `${query} OR cafe` });
+      });
+
+      it('fill the last character', () => {
+        const long = 'a'.repeat(1_488);
+        const fits = `bé OR ${long}`;
+        expect(sent(fits)).toBe(`${fits} OR be`);
+        expect(sent(fits)).toHaveLength(1_500);
+        expect(rewriteQuery(`${fits}a`)).toMatchObject({
+          notices: [`${NO_ROOM} Not searched: be.`],
+          sent: `${fits}a`,
+        });
+      });
+
+      it('say which could not be left out', () => {
+        const query = `${'a'.repeat(1_485)} NOT café`;
+        expect(rewriteQuery(query)).toMatchObject({
+          notices: [`${NO_ROOM} Not left out: cafe.`],
+          sent: query,
+        });
+      });
+    });
+
+    it('do not change whether a match needs more than one term', () => {
+      expect(rewriteQuery('Alzheimer’s')).toMatchObject({ joinsTerms: false });
+      expect(rewriteQuery('café Dirac')).toMatchObject({ joinsTerms: true });
+    });
+
+    it('are kept apart from the query as written', () => {
+      expect(rewriteQuery('café NOT Möbius')).toMatchObject({ asWritten: 'café NOT Möbius' });
     });
   });
 
@@ -211,6 +517,29 @@ describe('rewriteQuery', () => {
 
     it.each(['coral OR reef', 'coral and reef', '"to be or not to be"', 'oral knots'])(
       'has no notice for %s',
+      (query) => {
+        expect(rewriteQuery(query)).toMatchObject({ notices: [], ok: true });
+      },
+    );
+  });
+
+  describe('a wildcard inside quotes', () => {
+    it.each([
+      '"coral reef*"',
+      'kelp OR "coral* reef"',
+      'kelp NOT "wom?n studies"',
+      '“coral reef*”',
+    ])('stands for nothing at NSF, so %s says so', (query) => {
+      expect(rewriteQuery(query)).toMatchObject({
+        notices: [
+          'NSF ignores * and ? inside quotes, so "deep learn*" finds only the exact words deep learn. Write a word with a wildcard outside the quotes.',
+        ],
+        ok: true,
+      });
+    });
+
+    it.each(['"coral reef" bleach*', '"what is life?"', '"why? a survey"', '"coral reef"'])(
+      'is not what %s has',
       (query) => {
         expect(rewriteQuery(query)).toMatchObject({ notices: [], ok: true });
       },

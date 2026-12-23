@@ -22,34 +22,57 @@ const TERMS = ['coral', 'ice', 'sea', '"deep sea"', 'sea-ice', 'deep/ice', '"ice
 /** Passages to build documents from. They hold the terms, and their parts on their own. */
 const PASSAGES = ['coral', 'ice', 'sea', 'deep', 'deep sea', 'sea ice', 'deep ice', 'policy'];
 
-const expression = fc.letrec<{ node: Expression; term: Expression }>((tie) => ({
-  node: fc.oneof(
-    { depthSize: 'medium', maxDepth: 4 },
-    { arbitrary: tie('term'), weight: 3 },
-    {
-      arbitrary: fc.record({ operand: tie('node'), type: fc.constant('not' as const) }),
-      weight: 1,
-    },
-    {
-      arbitrary: fc.record({
-        join: fc.constantFrom(' ', ' AND ', ' and '),
-        operands: fc.array(tie('node'), { maxLength: 3, minLength: 2 }),
-        type: fc.constant('and' as const),
-      }),
-      weight: 2,
-    },
-    {
-      arbitrary: fc.record({
-        operands: fc.array(tie('node'), { maxLength: 3, minLength: 2 }),
-        type: fc.constant('or' as const),
-      }),
-      weight: 2,
-    },
-  ),
-  term: fc.record({ term: fc.constantFrom(...TERMS), type: fc.constant('term' as const) }),
-})).node;
+/** Terms NSF can hold in several spellings, each with every spelling that a search for it means. */
+const SPELLED = new Map([
+  ['café', ['café', 'cafe']],
+  ['cafe', ['cafe']],
+  ['"café ice"', ['café ice', 'cafe ice']],
+  ['"cafe ice"', ['cafe ice']],
+  ['Möbius', ['möbius', 'mobius', 'moebius']],
+  ['moebius', ['moebius']],
+  ["sailor's", ["sailor's", 'sailor’s', 'sailor s']],
+  ['sailor’s', ["sailor's", 'sailor’s', 'sailor s']],
+  ['sailor', ['sailor']],
+  ['ﬁeld', ['field', 'ﬁeld']],
+  ['ice', ['ice']],
+]);
 
-const documents = fc.uniqueArray(fc.constantFrom(...PASSAGES), { maxLength: 4 });
+/** Passages in each of those spellings, and in some that only a part of a term fits. */
+const SPELLED_PASSAGES = [...new Set([...SPELLED.values()].flat()), 'sailors', 'policy'];
+
+const expressionOf = (terms: string[]) =>
+  fc.letrec<{ node: Expression; term: Expression }>((tie) => ({
+    node: fc.oneof(
+      { depthSize: 'medium', maxDepth: 4 },
+      { arbitrary: tie('term'), weight: 3 },
+      {
+        arbitrary: fc.record({ operand: tie('node'), type: fc.constant('not' as const) }),
+        weight: 1,
+      },
+      {
+        arbitrary: fc.record({
+          join: fc.constantFrom(' ', ' AND ', ' and '),
+          operands: fc.array(tie('node'), { maxLength: 3, minLength: 2 }),
+          type: fc.constant('and' as const),
+        }),
+        weight: 2,
+      },
+      {
+        arbitrary: fc.record({
+          operands: fc.array(tie('node'), { maxLength: 3, minLength: 2 }),
+          type: fc.constant('or' as const),
+        }),
+        weight: 2,
+      },
+    ),
+    term: fc.record({ term: fc.constantFrom(...terms), type: fc.constant('term' as const) }),
+  })).node;
+
+const documentsOf = (passages: string[]) =>
+  fc.array(fc.uniqueArray(fc.constantFrom(...passages), { maxLength: 4 }), {
+    maxLength: 12,
+    minLength: 12,
+  });
 
 /** The query a caller would type for an expression, with parentheses only where it needs them. */
 function write(node: Expression): string {
@@ -67,24 +90,39 @@ function write(node: Expression): string {
   }
 }
 
-/** Whether a passage of the document holds these words side by side. */
+/** Whether a passage of the document holds these words side by side, with the same accents. */
 function hasWords(document: string[], words: string): boolean {
-  const wanted = ` ${words.replace(/["/-]/g, ' ').trim()} `;
+  const wanted = ` ${words.replace(/["/-]/g, ' ').trim().toLowerCase()} `;
   return document.some((passage) => ` ${passage} `.includes(wanted));
 }
 
-/** Ordinary Boolean meaning. A term is found where its words stand side by side. */
-function means(node: Expression, document: string[]): boolean {
+/** Whether a term is in the document, where `isLeftOut` says that the query wants it left out. */
+type Finds = (term: string, document: string[], isLeftOut: boolean) => boolean;
+
+/** Ordinary Boolean meaning. By default a term is found where its words stand side by side. */
+function means(
+  node: Expression,
+  document: string[],
+  finds: Finds = (term) => hasWords(document, term),
+  isLeftOut = false,
+): boolean {
   switch (node.type) {
     case 'term':
-      return hasWords(document, node.term);
+      return finds(node.term, document, isLeftOut);
     case 'not':
-      return !means(node.operand, document);
+      return !means(node.operand, document, finds, !isLeftOut);
     case 'and':
-      return node.operands.every((child) => means(child, document));
+      return node.operands.every((child) => means(child, document, finds, isLeftOut));
     case 'or':
-      return node.operands.some((child) => means(child, document));
+      return node.operands.some((child) => means(child, document, finds, isLeftOut));
   }
+}
+
+/** The terms a query asks for, or those it wants left out. */
+function termsOf(node: Expression, leftOut: boolean, isLeftOut = false): string[] {
+  if (node.type === 'term') return leftOut === isLeftOut ? [node.term] : [];
+  if (node.type === 'not') return termsOf(node.operand, leftOut, !isLeftOut);
+  return node.operands.flatMap((child) => termsOf(child, leftOut, isLeftOut));
 }
 
 /**
@@ -132,6 +170,10 @@ describe("NSF's measured rules, as this file evaluates them", () => {
     ['a quoted hyphen does not', '"sea-ice"', ['ice'], false],
     ['a quoted hyphen matches the phrase', '"sea-ice"', ['sea ice'], true],
     ['an unbalanced quote matches nothing', '"coral', ['coral'], false],
+    ['an accent matters', 'café', ['cafe'], false],
+    ['a capital does not', 'Café', ['café'], true],
+    ['an apostrophe is part of the word', '"sailor\'s"', ['sailor s'], false],
+    ['a curly one is another word', '"sailor\'s"', ['sailor’s'], false],
   ])('%s', (_rule, query, document, expected) => {
     expect(nsfFinds(query, document)).toBe(expected);
   });
@@ -144,33 +186,29 @@ describe('rewriteQuery', () => {
     let nothingToInclude = 0;
 
     fc.assert(
-      fc.property(
-        expression,
-        fc.array(documents, { maxLength: 12, minLength: 12 }),
-        (node, texts) => {
-          const query = write(node);
-          const result = rewriteQuery(query);
-          if (result.ok) {
-            accepted++;
-            const wrong = [[], ...texts].find(
-              (text) => nsfFinds(result.sent, text) !== means(node, text),
-            );
-            expect(wrong, `${query} => ${result.sent}`).toBeUndefined();
-            return;
-          }
-          const [suggestion] = result.literals;
-          if (suggestion !== undefined) {
-            misplacedNot++;
-            expect(rewriteQuery(suggestion), `${query} => ${suggestion}`).toMatchObject({
-              ok: true,
-            });
-          } else if (!/alternatives|characters/.test(result.message)) {
-            nothingToInclude++;
-            // The only other thing NSF can't say about these terms: find what lacks all of them.
-            expect(means(node, []), query).toBe(true);
-          }
-        },
-      ),
+      fc.property(expressionOf(TERMS), documentsOf(PASSAGES), (node, texts) => {
+        const query = write(node);
+        const result = rewriteQuery(query);
+        if (result.ok) {
+          accepted++;
+          const wrong = [[], ...texts].find(
+            (text) => nsfFinds(result.sent, text) !== means(node, text),
+          );
+          expect(wrong, `${query} => ${result.sent}`).toBeUndefined();
+          return;
+        }
+        const [suggestion] = result.literals;
+        if (suggestion !== undefined) {
+          misplacedNot++;
+          expect(rewriteQuery(suggestion), `${query} => ${suggestion}`).toMatchObject({
+            ok: true,
+          });
+        } else if (!/alternatives|characters/.test(result.message)) {
+          nothingToInclude++;
+          // The only other thing NSF can't say about these terms: find what lacks all of them.
+          expect(means(node, []), query).toBe(true);
+        }
+      }),
       { numRuns: 3_000, seed: SEED },
     );
 
@@ -178,6 +216,68 @@ describe('rewriteQuery', () => {
     expect(accepted).toBeGreaterThan(1_000);
     expect(misplacedNot).toBeGreaterThan(100);
     expect(nothingToInclude).toBeGreaterThan(100);
+  });
+
+  it('finds every spelling of a term, less what there was no room for', () => {
+    const outcomes = { exempt: 0, noRoom: 0, refused: 0, whole: 0 };
+    /** The letters NSF gets for a term as it was typed. */
+    const asSent = (term: string) => term.replaceAll('ﬁ', 'fi');
+    /** The same query with a plain word for each term, as long as the term is. */
+    const inPlainWords = (node: Expression): Expression => {
+      if (node.type === 'term') {
+        const term = asSent(node.term);
+        const letter = String.fromCharCode(97 + [...SPELLED.keys()].indexOf(node.term));
+        const word = letter.repeat(term.replaceAll('"', '').length);
+        return { term: /["'’]/.test(term) ? `"${word}"` : word, type: 'term' };
+      }
+      if (node.type === 'not') return { ...node, operand: inPlainWords(node.operand) };
+      return { ...node, operands: node.operands.map(inPlainWords) };
+    };
+
+    fc.assert(
+      fc.property(
+        expressionOf([...SPELLED.keys()]),
+        documentsOf(SPELLED_PASSAGES),
+        (node, texts) => {
+          const query = write(node);
+          const result = rewriteQuery(query);
+          expect(result.ok, query).toBe(rewriteQuery(write(inPlainWords(node))).ok);
+          if (!result.ok) {
+            outcomes.refused++;
+            return;
+          }
+          const asked = termsOf(node, false).map(asSent);
+          /** A spelling to leave out, unless the query asks for it in so many words. */
+          const isExempt = (spelling: string) =>
+            asked.some((term) => hasWords([term.replaceAll('"', '').toLowerCase()], spelling));
+          const every: Finds = (term, document, isLeftOut) =>
+            (SPELLED.get(term) ?? []).some(
+              (spelling, index) =>
+                hasWords(document, spelling) && !(isLeftOut && index > 0 && isExempt(spelling)),
+            );
+          const asWritten: Finds = (term, document) => hasWords(document, asSent(term));
+
+          const isWhole = !result.notices.some((notice) => notice.includes('no room'));
+          outcomes[isWhole ? 'whole' : 'noRoom']++;
+          if (termsOf(node, true).some((term) => SPELLED.get(term)?.slice(1).some(isExempt)))
+            outcomes.exempt++;
+          // Without room for all, a term is found in some of its spellings, as typed at least.
+          const least: Finds = (...of) => (of[2] || isWhole ? every : asWritten)(...of);
+          const most: Finds = (...of) => (of[2] && !isWhole ? asWritten : every)(...of);
+          for (const text of [[], ...texts]) {
+            const isFound = nsfFinds(result.sent, text);
+            const context = `${query} => ${result.sent} in ${JSON.stringify(text)}`;
+            if (means(node, text, least)) expect(isFound, context).toBe(true);
+            if (!means(node, text, most)) expect(isFound, context).toBe(false);
+          }
+        },
+      ),
+      { numRuns: 3_000, seed: SEED },
+    );
+    expect(outcomes.whole).toBeGreaterThan(1_000);
+    expect(outcomes.noRoom).toBeGreaterThan(100);
+    expect(outcomes.exempt).toBeGreaterThan(30);
+    expect(outcomes.refused).toBeGreaterThan(100);
   });
 
   it('sends only plain words, quoted phrases, and operators, whatever it is given', () => {
@@ -198,19 +298,36 @@ describe('rewriteQuery', () => {
         '?',
         '\\',
         '&',
+        '’',
+        'é',
+        'ö',
+        'ﬁ',
+        'µ',
+        'ʻ',
+        '\u0301',
+        '₂',
+        '10⁶',
+        '½',
+        '™',
+        'ＯＲ',
+        '（',
       ),
     );
     const outcomes = new Set<boolean>();
     fc.assert(
-      fc.property(fc.array(fragment, { maxLength: 20 }), (fragments) => {
-        const result = rewriteQuery(fragments.join(' '));
-        outcomes.add(result.ok);
-        if (!result.ok) return;
-        expect(result.sent).toMatch(
-          /^(?:"[^"]*"|[\p{L}\p{N}*?]+)(?: (?:AND|OR|NOT) (?:"[^"]*"|[\p{L}\p{N}*?]+))*$/u,
-        );
-        expect(result.sent.length).toBeLessThanOrEqual(1_500);
-      }),
+      fc.property(
+        fc.array(fragment, { maxLength: 20 }),
+        fc.constantFrom(' ', ''),
+        (fragments, joiner) => {
+          const result = rewriteQuery(fragments.join(joiner));
+          outcomes.add(result.ok);
+          if (!result.ok) return;
+          expect(result.sent).toMatch(
+            /^(?:"[^"]*"|[\p{L}\p{N}*?]+)(?: (?:AND|OR|NOT) (?:"[^"]*"|[\p{L}\p{N}*?]+))*$/u,
+          );
+          expect(result.sent.length).toBeLessThanOrEqual(1_500);
+        },
+      ),
       { numRuns: 3_000, seed: SEED },
     );
     expect(outcomes).toEqual(new Set([true, false]));
