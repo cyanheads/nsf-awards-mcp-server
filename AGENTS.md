@@ -9,7 +9,7 @@
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
 
-A read-only server over the US National Science Foundation's award database (`https://api.nsf.gov/services`, keyless). Seven tools, no resources or prompts, one published skill (`skills/nsf-awards-guide/`). `docs/design.md` holds the behavior of every tool, the measurements it rests on, and a decisions log; read the section for the part you are changing, and update it when the behavior changes.
+A read-only server over the US National Science Foundation's award database (`https://api.nsf.gov/services`, keyless). Seven tools, no resources or prompts, one published skill (`skills/nsf-awards-guide/`). `docs/design.md` holds how each tool behaves and why, the measurements behind it, and a decisions log; descriptions, notices, and recovery text live only in `src/`. Read the section for the part you are changing, and update it when the behavior changes.
 
 ---
 
@@ -36,8 +36,11 @@ NSF documents only `/v1/awards.json`. The rest of this list was measured, and it
 - **`/v2/refine` never errors.** An unknown parameter makes every count zero. Its parameter names often differ from `/v1`, and its counts are used only when they agree with the search total.
 - **Order:** the default sort reorders ties between requests, so pages can repeat or miss rows. `sortKey=awardNumber` is stable and compares text.
 - **`Keyword` and `keyword` differ.** The capitalized one reads title and abstract. The lower-case one reads every field, contact details included, and is used only for the fixed termination phrase.
-- **Names match by prefix** unless quoted, and a quoted name of several words matches each word alone. Only a single-word person name is quoted.
+- **Investigator names match by prefix** unless quoted, and a quoted one of several words matches each word alone, so only a single-word name is quoted, with its spelling without accents in the same quotes (`"Muñoz Munoz"`). `awardee_name` and `performance_site`, which NSF matches as phrases, and `program_officer` are always quoted.
+- **Accents, apostrophes, and small digits are compared exactly or dropped.** `spellings.ts` rewrites characters before a query is parsed and gives the other spellings that `query-grammar.ts` adds. A new name filter goes through `bareText`, which does the character step.
+- **Country codes are FIPS 10-4, not ISO** (`AU` is Austria), and some awards in US territories have a second state code (`GQ` for Guam). `countries.ts`, and `filedStates` and `postalState` in `reference-data.ts`, translate them.
 - **Awards from before 1976** (`histAwd`) carry the day NSF loaded them, 2004-04-13, as their award date. That date is dropped.
+- **`01/01/1900` means no date**, and any date before 1950 is read as absent.
 - **Divisions were renumbered in 2026**, so one field can have an old code and a new one (`organizations.ts`).
 - **Rows are heavy.** An average row is 10 to 13 KB, publications can carry one to hundreds of KB, and there is no compression or field selection.
 
@@ -47,10 +50,10 @@ NSF publishes no rate limit. The client paces itself with two pacers of 3 reques
 
 ## People
 
-- **Contact details never leave the service layer.** The row schema in `award-mapper.ts` declares only the fields that are read, so Zod strips `piEmail`, phones, ZIP codes, addresses, and anything NSF adds. Do not add one. `pi[]` and `coPDPI[]` hold `Name email` in one string, and the address is dropped there.
-- **Free text is masked** by `contact-details.ts`: title, abstract, outcomes report, and publication text. A new free-text output goes through `maskContacts`, and a snippet is cut after masking. A new string filter goes through `bareText` or `hasContacts`, which refuses contact details before any request.
+- **Contact details never leave the service layer.** The row schema in `award-mapper.ts` declares only the fields that are read, so Zod strips `piEmail`, phones, ZIP codes, addresses, and anything NSF adds. Do not add one. `pi[]` and `coPDPI[]` hold `Name email` in one string, on older awards with a phone number too, and all that follows the name is dropped there.
+- **Free text is decoded, then masked.** The row schema decodes entities in every text field but the outcomes report, whose parser does it (`plain-text.ts`). `contact-details.ts` then masks title, abstract, outcomes report, and publication text. A new text field is built on `text`, `line`, `citationText`, or `markedText`, a new free-text output goes through `maskContacts`, and a snippet is cut after masking. A new string filter goes through `bareText` or `hasContacts`, which refuses contact details before any request.
 - **An awardee who is a person** (`isPerson`) has no city, and their performance site is returned only when it is a host institution, without city or district. NSF often files a fellow's home as both.
-- **`performance_district` never returns or counts people**, since that would list them by where they live. It cannot be sent with a person's name or with `Fellowship Award`.
+- **`performance_district` never returns or counts people**, since that would list them by where they live. It cannot be sent with a person's name, with `performance_site`, or with `Fellowship Award`.
 - **Examples and fixtures** use invented people and `example.edu` or `example.com` addresses. Real award numbers and institution names are fine where the awardee is an organization.
 
 ---
@@ -61,6 +64,8 @@ An amount is an **obligation**, money NSF has committed, never money spent.
 
 - `obligated_amount` is the smaller of `fundsObligatedAmt` and the sum of the fiscal-year lines, because the reported total often keeps money NSF later took back. When the lines add to more, there is no split by year.
 - If the total or a line cannot be read, the award's money is unknown. Search and get omit it; analysis leaves the award out of every figure and lists it in `unreadable_awards`, and fails when more than half are unreadable.
+- For the money of one fiscal year, send `fiscal_year`. It reads two sets that share no award (`fiscal-year-set.ts`): awards that expire on or after the first day of the year and start by the end of the seventh fiscal year after it, and awards made on or after that day that NSF dates as expired before it. Never choose by award date: large awards get money for a decade. For a trend over several years, `expiration_date_from` with the first day of the first one is right from fiscal 1980 on.
+- With `fiscal_year` every figure is that year's money, except `unsplit_awards`, which holds the whole-life money of awards NSF doesn't split by year.
 - Sums run in integer cents. Outputs are dollars.
 - `min_obligated`, `max_obligated`, and the size facets compare NSF's raw figure.
 
@@ -70,8 +75,8 @@ An amount is an **obligation**, money NSF has committed, never money spent.
 
 `nsf_analyze_funding` totals every award matching its filters, in `services/cohort/`.
 
-1. Count with `rpp=0`. 10,000 or more is `cohort_too_large`.
-2. Read pages under `sortKey=awardNumber`, three at a time, reducing each row to a `CohortRow`.
+1. Count with `rpp=0`, both sets side by side under `fiscal_year`. A set of 10,000 or more is cut into windows of start dates under 9,500 each (`start-windows.ts`), and more than 25,000 is `cohort_too_large`.
+2. Read each list's pages under `sortKey=awardNumber`, three at a time, reducing each row to a `CohortRow`.
 3. **Time ends a call, not a row count.** The first page asks for 100 rows; later ones are sized by how fast the last arrived, from 10 to 500. No page starts after 40 s.
 4. With ranges left unread, return `complete: false` and a `cursor`. **There are no partial totals**: pages run in award-number order, so a partial sum holds some years and misses others.
 5. Once every award is read, compute the breakdowns in memory, then stage SQL tables if SQL is on.
@@ -129,7 +134,7 @@ export const getAwardsTool = tool('nsf_get_awards', {
 - `format()` renders every output field: some clients read `content[]`, others `structuredContent`. One-line upstream text goes through `escapeMarkdownInline`.
 - Count inputs use `limitInput` and `clampLimit` (`tools/clamp-limit.ts`): no schema maximum, the cap applied in the handler with a notice, or `limit_too_large` when `NSF_CLAMP_LIMITS=false`.
 - Optional inputs treat a blank string as unset (`blankAsUnset`, `optionalText`, `optionalChoice`).
-- Search and analysis share one set of filters, `awardFilterShape`. A new filter needs its name on both NSF routes in `toParameters`.
+- Search and analysis share one set of filters, `awardFilterShape`. A new filter needs its name on both NSF routes in `toParameters` (`filter-parameters.ts`).
 
 ### Server config
 
@@ -186,14 +191,17 @@ src/
     sql-gate.ts                # Whether SQL tables are on
   mcp-server/tools/
     definitions/*.tool.ts      # The seven tools
+    analysis-notices.ts        # What an analysis says beside its figures
     clamp-limit.ts             # Count inputs and their caps
     render-award.ts            # Shared Markdown for awards and filters
     render-table.ts            # Markdown tables
     sql-only.ts                # Disables a tool while SQL is off
-  services/nsf/                # Client, filters, query grammar, mapper, contact masking,
-                               # programs, organizations, reference data
-  services/cohort/             # Cohort, page reader, cursor store, breakdowns,
-                               # SQL tables, caller SQL
+  services/nsf/                # Client, filters (inputs, parameters, notices), query grammar,
+                               # spellings, mapper, plain text, contact masking, award numbers,
+                               # programs, organizations, countries, reference data
+  services/cohort/             # Cohort, its lists and start-date windows, the two parts of a
+                               # fiscal year, page reader, cursor store, breakdowns, SQL tables,
+                               # caller SQL
 skills/nsf-awards-guide/       # Published to agents that use the server
 tests/                         # tools/, services/, config/, fuzz/, smoke/, helpers/
 docs/design.md
@@ -311,7 +319,7 @@ When you complete a skill's checklist, check the boxes and add a completion time
 
 `bun run bundle` produces a `.mcpb` extension bundle for one-click install in Claude Desktop. `mcpb pack` reads `.mcpbignore`, not `.gitignore`, so every root path the bundle must not ship needs a root-anchored line there (`/docs/`, never `docs/`, which also strips `node_modules/*/docs/`); `lint:packaging` names each missing or unanchored line. Root `skills/` ships on purpose. `scripts/clean-mcpb.ts` then prunes dev dependencies and strips what `.mcpbignore` cannot reach. This server's bundle leaves out `@duckdb/` and fixes `CANVAS_PROVIDER_TYPE=none`. MCPB is stdio-only.
 
-**Adding an env var** touches `server.json` (`environmentVariables[]`, both package entries), `manifest.json` (`mcp_config.env` + `user_config`), `.claude-plugin/plugin.json`, `.codex-plugin/mcp.json` (`env_vars`), `.env.example`, and the README's Configuration table. `lint:packaging` checks that the names in `server.json` and `manifest.json` match, that every `user_config` option is wired into `mcp_config.env` as `"X": "${user_config.X}"`, and that an optional string option carries `"default": ""`. A variable that only matters with SQL on stays out of `manifest.json`.
+**Adding an env var** touches `server.json` (`environmentVariables[]`, both package entries), `manifest.json` (`mcp_config.env` + `user_config`), `.claude-plugin/plugin.json`, `.codex-plugin/mcp.json` (`env_vars`), `.env.example`, and the README's Configuration table. `lint:packaging` checks that every `user_config` variable in `manifest.json` is in the stdio entry of `server.json`, that every required variable there without a default is in `manifest.json`, that every `user_config` option is wired into `mcp_config.env` as `"X": "${user_config.X}"`, and that an optional string option carries `"default": ""`. A variable that only matters with SQL on stays out of `manifest.json`.
 
 **README install badges** (Claude Desktop `.mcpb`, Codex, GitHub Copilot) and the `encodeURIComponent` config-generation command are described in `framework-skills/polish-docs-meta/references/readme.md`. The Copilot payload sets `CANVAS_PROVIDER_TYPE=duckdb`.
 

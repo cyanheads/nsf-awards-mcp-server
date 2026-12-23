@@ -1,13 +1,13 @@
 <div align="center">
   <h1>@cyanheads/nsf-awards-mcp-server</h1>
-  <p><b>Search US National Science Foundation awards and total funding by state, institution, or program via MCP. STDIO or Streamable HTTP.</b>
+  <p><b>Search US National Science Foundation (NSF) awards, read full records, and total their funding by year, program, institution, and state via MCP. STDIO or Streamable HTTP.</b>
   <div>6 Tools (+1 opt-in)</div>
   </p>
 </div>
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.1.1-blue.svg?style=flat-square)](./CHANGELOG.md) [![npm](https://img.shields.io/npm/v/@cyanheads/nsf-awards-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/nsf-awards-mcp-server) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/nsf-awards-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.1.1-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/nsf-awards-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/nsf-awards-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/nsf-awards-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -19,26 +19,25 @@
 
 </div>
 
+<div align="center">
+
+**Public Hosted Server:** [https://nsf-awards.caseyjhand.com/mcp](https://nsf-awards.caseyjhand.com/mcp)
+
+</div>
+
 ---
 
 ## Overview
 
-US National Science Foundation awards: grants, cooperative agreements, contracts, and fellowships from the 1950s on. Find awards by topic, investigator, institution, place, program, or date, read them with their abstracts, publications, and outcomes reports, and total their money by fiscal year, division, program, awardee, and state. No API key required.
+US National Science Foundation awards: grants, cooperative agreements, contracts, and fellowships from the 1950s on. Find awards by topic, investigator, institution, place, program, or date, read them with their abstracts, publications, and outcomes reports, and total their money by fiscal year, division, program, awardee, and state. NSF publishes funded awards only, with no declined proposals or reviews, and a dollar figure is money it has committed, not money spent. Runs as a stdio process, a local Streamable HTTP server, or the public hosted endpoint above, and needs no API key. Ships the `nsf-awards-guide` agent skill (`skill://nsf-awards-guide/SKILL.md`), which MCP clients read for one-year totals, fields split by the 2026 division codes, co-funded programs, terminated awards, namesakes, and empty searches.
 
-The data comes from the public award API of the U.S. National Science Foundation (`api.nsf.gov`). This project is independent: NSF does not run or endorse it. Courtesy: U.S. National Science Foundation.
-
-What the data is, and is not:
-
-- **Funded awards only.** NSF publishes no declined proposals, reviewers, or reviews, so a success rate cannot be worked out.
-- **Obligations, not spending.** A dollar figure is money NSF has committed, net of money it took back. What was paid out is in [USAspending](https://www.usaspending.gov/).
-- **Contact details and fellows' places are withheld.** NSF's email, phone, street address, and ZIP fields are never returned, and email addresses and phone numbers found in text are masked. A postal address typed into an abstract is not detected. For a person who holds an award in their own name, as fellows do, the city is withheld, and the performance site is given only when it is a host institution, without its city.
-- **Old records are thin.** Most awards from before 1976 have only a title, awardee, state, amount, and start and expiration dates. Few awards from before 1990 have an abstract.
+The data comes from NSF's public award API (`api.nsf.gov`). NSF does not run or endorse this project. Courtesy: U.S. National Science Foundation.
 
 ### Tools
 
 | Tool | Description |
 |:---|:---|
-| `nsf_search_awards` | Search awards with filters, with optional counts by state, country, directorate, award type, and size |
+| `nsf_search_awards` | Search awards by topic, person, institution, place, program, or date, with optional counts by state, country, directorate, award type, and size |
 | `nsf_get_awards` | Read full records by award number, with publications and outcomes reports on request |
 | `nsf_analyze_funding` | Total the money of every award in a set and break it down |
 | `nsf_dataframe_describe` | List the SQL tables an analysis staged, with their columns |
@@ -46,40 +45,37 @@ What the data is, and is not:
 | `nsf_dataframe_drop` | Drop one of those tables; opt-in via `NSF_DATAFRAME_DROP_ENABLED=true` |
 | `nsf_list_reference` | Look up organization codes, award types, assistance listings, query syntax, field meanings, and coverage |
 
-The three `nsf_dataframe_*` tools need SQL tables, which are on when `CANVAS_PROVIDER_TYPE=duckdb`. The install commands below set it.
-
-### Skills
-
-| Skill | Description |
-|:---|:---|
-| `nsf-awards-guide` | Money in one fiscal year, fields split by the 2026 division codes, managed and co-funded programs, terminated awards, namesakes, and what an empty search proves |
-
-The skill is in [`skills/nsf-awards-guide/SKILL.md`](./skills/nsf-awards-guide/SKILL.md). Plugin hosts load it from the package, and MCP clients that support the Skills extension read it from the server as `skill://nsf-awards-guide/SKILL.md`.
+The `nsf_dataframe_*` tools are listed only where SQL tables are on, which takes `CANVAS_PROVIDER_TYPE=duckdb`. The install commands below set it.
 
 ## Capability reference
 
 ### `nsf_search_awards` <sub>tool</sub>
 
-- `query` reads titles and abstracts, with `"phrases"`, `*` and `?` wildcards, `OR`, `NOT`, and parentheses; a word matches only as written, so `microb*` is what finds microbe and microbial. Other filters cover investigator, program officer, awardee name or UEI, state, congressional district, directorate, division, program or initiative (by name, acronym, or code), ALN, award type, status, amount, and award, start, and expiration dates
-- Results are ordered by `newest` start date (default) or `award_number`, never by relevance; use `award_number` to read a whole list. `limit` defaults to 25 and caps at 250, paged with `offset` / `next_offset` through the first 10,000 matches. `facets: true` also counts every match by state, country, directorate, award type, and size
-- `applied_filters` shows the filters as understood, with program codes resolved; a name that fits several programs fails as `ambiguous_program` with the candidates
+- `query` reads titles and abstracts, with `"phrases"`, `*` and `?` wildcards, `OR`, `NOT`, and parentheses; a word matches only as written, so `microb*` is what finds microbe and microbial; an accented word or an apostrophe is searched in its other spellings too, so `El Niño` finds El Nino (not the reverse), and `CO₂` is searched as `CO2`
+- Other filters, all optional: investigator, program officer, awardee name, UEI, or country, state, performance site (the institution where the work is done, which also finds fellows at a host), congressional district, directorate, division, program or initiative (name, acronym, or code), ALN, award type, status, amount, and award, start, and expiration dates
+- Results are ordered by `newest` start date (default) or `award_number`, never by relevance; use `award_number` to read a whole list. `limit` defaults to 25 and caps at 250, paged with `offset` / `next_offset` through the first 10,000 matches
+- `facets: true` counts every match by state, country, directorate, award type, and size
+- A name that fits several programs fails as `ambiguous_program` with the candidates
 
 ---
 
 ### `nsf_get_awards` <sub>tool</sub>
 
-- Up to 1,000 award numbers in `ids`, of which the first 75 are read and the rest returned in `deferred_ids`; `1420634`, `DMR-1420634`, `NSF 1420634`, an nsf.gov award link, and `ASST_NON_1420634_049` are all accepted
+- Up to 1,000 entries in `ids`, each holding one or several award numbers; the first 75 numbers are read and the rest returned in `deferred_ids`
+- Takes numbers as papers print them: `DMR–1420634`, `NSF Award No. 1420634`, `DMS-09-06392`, `1420634, 1454151`, an `nsf.gov` or `api.nsf.gov` award link, or `ASST_NON_1420634_049`
+- A number that might be another award, such as `923988` read as `0923988`, is named in the notice
 - Each record has the abstract, investigators, awardee, performance site, program and reference codes, and obligations by fiscal year; `include` adds `publications` (citations with DOIs and free full-text links) and `project_outcomes`
-- `obligated_amount` is the smaller of NSF's reported figure and the sum of the fiscal-year lines, and `reported_obligated` is NSF's own; numbers with no award come back in `not_found` as `no_such_award` or `not_an_award_number`
+- Publication titles come as plain text, and an outcomes report whose end NSF cut off is marked
+- Numbers with no award, and entries that aren't award numbers, come back in `not_found`
 
 ---
 
 ### `nsf_analyze_funding` <sub>tool</sub>
 
-- Takes the `nsf_search_awards` filters, at least one, and reads every matching award, up to 9,999; more fails as `cohort_too_large`. A set too large for one call returns `complete: false` and a `cursor`, and totals come once every award has been read
-- Returns `obligated_total`, `median_obligated`, a count and total of terminated awards, and breakdowns by obligation year, award year, directorate, award type, division, managing program, awardee, and state. `top` sets the rows in the last four (default 10, caps at 500), paged with `top_offset` and the `cursor`, which lasts 30 minutes after its last use
-- Date filters choose awards, not dollars: `obligated_total` is whole-life money. For one fiscal year, set `award_date_from` six fiscal years earlier, leave `award_date_to` unset, and read that year in `by_obligation_year`
-- With SQL tables on, `dataset` names two tables of the awards behind the totals; pass `canvas_id` to put a second set beside an earlier one
+- Takes the `nsf_search_awards` filters, at least one, and reads every matching award, up to 25,000; more fails as `cohort_too_large`. A set too large for one call returns `complete: false` and a `cursor`, and totals come once every award has been read
+- Returns `obligated_total`, `median_obligated`, a count and total of terminated awards, and breakdowns by obligation year, award year, directorate, award type, division, managing program, awardee, and state, with the largest awards. `top` sets the rows in the last five (default 10, caps at 500), paged with `top_offset` and the `cursor`, which lasts 30 minutes after its last use
+- `fiscal_year` makes every figure the money of one federal fiscal year, from 1978 on. For a trend, set `expiration_date_from` to the first day of the first year, send no other date filter or `status`, and read `by_obligation_year`
+- With SQL tables on, `dataset` names two tables of the awards behind the totals; pass its `canvas_id` to a later analysis to put that set's tables beside them
 
 ---
 
@@ -92,8 +88,8 @@ The skill is in [`skills/nsf-awards-guide/SKILL.md`](./skills/nsf-awards-guide/S
 
 ### `nsf_dataframe_query` <sub>tool</sub>
 
-- `canvas_id` and `sql` (DuckDB dialect), with `offset` and `limit` (default 25)
-- One `SELECT` per call, pages of at most 1,000 rows and 4 MB, and no `range`, `generate_series`, or other functions that make many rows or long values from a count
+- `canvas_id` and one `SELECT` in `sql` (DuckDB dialect); `limit` defaults to 25 and caps at 1,000, and `offset` reaches the first 10,000 rows of the result
+- A page over 4 MB fails as `result_too_large`. Functions that make long values or many rows from a count fail as `denied_function`, but `range` and `generate_series` work in place of a table, as in `FROM range(2015, 2026)`
 
 ---
 
@@ -116,22 +112,28 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 NSF-specific:
 
 - Filter values are checked and normalized here, because NSF ignores many malformed ones without saying so
-- `query` is read as ordinary Boolean logic and rewritten for NSF's search, which ignores parentheses; a query NSF cannot express is refused with the correction
+- `query` is read as ordinary Boolean logic and rewritten for NSF's search, which ignores parentheses; a query NSF cannot express is refused with the reason
 - Programs and NSF-wide initiatives can be named (`LTER`, `CAREER`, Computational Mathematics) without looking up a code first
-- NSF's reported total and its fiscal-year lines can disagree; search, full records, and analysis all take the smaller one as `obligated_amount`
+- NSF's reported total and its fiscal-year lines can disagree. `obligated_amount` is the smaller of the two, net of money NSF took back, and full records also give NSF's own total as `reported_obligated`. What was paid out is in [USAspending](https://www.usaspending.gov/)
+- NSF's email, phone, street address, and ZIP fields are never returned, and email addresses and phone numbers found in text are masked; a postal address typed into an abstract is not detected. For a person who holds an award in their own name, as fellows do, the city is withheld, and the performance site is given only when it is a host institution
+- Old records are thin: most awards from before 1976 have only a title, awardee, state, amount, and start and expiration dates, and few from before 1990 have an abstract
 - All callers share a few paced connections to NSF, and analyses use their own, so a long total does not hold up a search
 
 Agent-friendly output:
 
-- `applied_filters` on search and analysis, and a `notice` that says what a result leaves out or what to try next
+- Effective-query echo: `applied_filters` on search and analysis shows the filters as understood, with codes resolved, and `notice` says what a result leaves out or what to try next
 - No partial totals: an unfinished analysis returns a `cursor` and no figures, and an award whose money cannot be read is named in `unreadable_awards`
-- Declared error reasons with a recovery step; `cohort_too_large` adds the counts by directorate when the matches span several
+- Typed error reasons, each with a recovery step; `cohort_too_large` adds the counts by directorate when the matches span several
 
 ## Getting started
 
-Needs Node.js 24 or later, or Bun 1.4.4 or later. No account or key.
+Connect to the hosted instance, no install:
 
-Add it to Claude Code:
+```sh
+claude mcp add --transport http nsf-awards-mcp-server https://nsf-awards.caseyjhand.com/mcp
+```
+
+Or run it locally:
 
 ```sh
 claude mcp add nsf-awards-mcp-server -e CANVAS_PROVIDER_TYPE=duckdb -- npx -y @cyanheads/nsf-awards-mcp-server
@@ -151,35 +153,7 @@ For other clients, add this to the MCP config file:
 }
 ```
 
-`CANVAS_PROVIDER_TYPE=duckdb` turns on the SQL tables. Without it every total and breakdown still works, and the `nsf_dataframe_*` tools are not listed. DuckDB is an optional dependency; where it cannot load, the server logs a warning and runs without SQL. The Claude Desktop bundle leaves DuckDB out, so it has no SQL tools.
-
-For Docker or a source build, see [Running the server](#running-the-server).
-
-### Example calls
-
-The results below are what NSF returned on December 22, 2026. A search:
-
-```json
-{ "name": "nsf_search_awards", "arguments": { "query": "permafrost microb*", "start_date_from": "2018-01-01", "start_date_to": "2020-12-31" } }
-```
-
-It matches 21 awards (`total`). The same filters given to `nsf_analyze_funding` read all 21:
-
-```json
-{ "name": "nsf_analyze_funding", "arguments": { "query": "permafrost microb*", "start_date_from": "2018-01-01", "start_date_to": "2020-12-31", "top": 3 } }
-```
-
-`obligated_total` is 24569607 and `median_obligated` is 572375, with obligations in fiscal years 2018 through 2025. `dataset` names a canvas and its two tables, which SQL can group another way. The table suffix and `canvas_id` differ on every run:
-
-```json
-{ "name": "nsf_dataframe_query", "arguments": { "canvas_id": "Zrw7N238v8", "sql": "SELECT awardee_state, COUNT(*) AS awards, SUM(obligated_amount) AS obligated FROM awards_969zc8 GROUP BY awardee_state ORDER BY obligated DESC, awardee_state", "limit": 3 } }
-```
-
-| awardee_state | awards | obligated |
-| :-- | :-- | :-- |
-| OH | 3 | 12720239 |
-| TX | 1 | 2084290 |
-| AZ | 3 | 2060644 |
+`npx` needs Node.js 24 or later. `CANVAS_PROVIDER_TYPE=duckdb` turns on the SQL tables; without it every total and breakdown still works, and the `nsf_dataframe_*` tools are not listed. DuckDB is an optional dependency, so where it cannot load, the server logs a warning and runs without SQL. The Claude Desktop bundle leaves it out and has no SQL tools. For Docker or a source build, see [Running the server](#running-the-server).
 
 ## Configuration
 
@@ -188,12 +162,12 @@ It matches 21 awards (`total`). The same filters given to `nsf_analyze_funding` 
 | `CANVAS_PROVIDER_TYPE` | `duckdb` turns on SQL tables and lists `nsf_dataframe_describe` and `nsf_dataframe_query`; `none` turns them off. | `none` |
 | `NSF_CLAMP_LIMITS` | Lower a `limit` or `top` above its cap and say so. `false` rejects the call as `limit_too_large`. | `true` |
 | `NSF_DATAFRAME_DROP_ENABLED` | `true` lists `nsf_dataframe_drop` when SQL tables are on. | `false` |
-| `CANVAS_TTL_MS` | How long a canvas lasts after its last use, in milliseconds. | `86400000` |
+| `CANVAS_TTL_MS` | How long a canvas and its tables last after their last use, in milliseconds, up to 7 days from its creation. | `86400000` |
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
 | `MCP_HTTP_PORT` | HTTP server port. | `3010` |
 | `MCP_AUTH_MODE` | Authentication: `none`, `jwt`, or `oauth`. | `none` |
 | `MCP_LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`, etc.). | `info` |
-| `LOGS_DIR` | Directory for log files (Node.js only). | `<app-root>/logs` |
+| `LOGS_DIR` | Directory for log files (Node.js only). A relative path resolves against the application root, which for an installed server is the server package's own directory. | `<app-root>/logs` |
 | `LOG_TOOL_FAILURE_PAYLOADS` | Log each failed tool call's arguments and result, redacted by key name and capped at `LOG_TOOL_FAILURE_PAYLOAD_MAX_BYTES` (default `16384`). A secret inside a free-form value is not redacted. | `false` |
 | `OTEL_ENABLED` | Enable [OpenTelemetry instrumentation](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry) (spans, metrics, completion logs). | `false` |
 | `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency, sent to the server's author. Never includes argument values, results, or error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
@@ -210,6 +184,8 @@ When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/repor
 
 ### Local development
 
+Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
+
 - **Clone and install:**
 
   ```sh
@@ -221,8 +197,13 @@ When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/repor
 - **Build and run:**
 
   ```sh
+  # One-time build
   bun run rebuild
-  bun run start:http   # or start:stdio; HTTP listens at http://localhost:3010/mcp
+
+  # Run the built server
+  bun run start:http   # http://localhost:3010/mcp
+  # or
+  bun run start:stdio
   ```
 
 - **Run checks and tests:**
@@ -236,10 +217,10 @@ When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/repor
 ### Docker
 
 ```sh
-docker run --rm -e CANVAS_PROVIDER_TYPE=duckdb -p 3010:3010 ghcr.io/cyanheads/nsf-awards-mcp-server:latest
+docker run --rm -p 3010:3010 ghcr.io/cyanheads/nsf-awards-mcp-server:latest
 ```
 
-The image defaults to HTTP transport on port 3010, stateless session mode, SQL tables on, and logs to `/var/log/nsf-awards-mcp-server`. To run it over stdio from an MCP client, use `"command": "docker"` with `"args": ["run", "-i", "--rm", "-e", "MCP_TRANSPORT_TYPE=stdio", "-e", "CANVAS_PROVIDER_TYPE=duckdb", "ghcr.io/cyanheads/nsf-awards-mcp-server:latest"]`. To build locally, `docker build -t nsf-awards-mcp-server .`; OpenTelemetry peer dependencies are installed by default — build with `--build-arg OTEL_ENABLED=false` to omit them.
+The image defaults to HTTP transport on port 3010, stateless session mode, SQL tables on, and logs to `/var/log/nsf-awards-mcp-server`. To run it over stdio from an MCP client, use `"command": "docker"` with `"args": ["run", "-i", "--rm", "-e", "MCP_TRANSPORT_TYPE=stdio", "ghcr.io/cyanheads/nsf-awards-mcp-server:latest"]`. To build locally, `docker build -t nsf-awards-mcp-server .`; OpenTelemetry peer dependencies are installed by default — build with `--build-arg OTEL_ENABLED=false` to omit them.
 
 Cursors and canvases live in one process, so several instances need each caller routed to the same one. SQL runs inside that process, and a deployment that others can reach should run under a memory limit and restart when it exits.
 
@@ -250,7 +231,7 @@ Cursors and canvases live in one process, so several instances need each caller 
 | `src/index.ts` | `createApp()` entry point: registers the tools and starts the NSF services. |
 | `src/config` | Server environment variables, and the check that decides whether SQL is on. |
 | `src/mcp-server/tools` | Tool definitions (`definitions/*.tool.ts`) and their shared rendering and limits. |
-| `src/services/nsf` | NSF client, filters, query rewrite, award mapping, contact masking, programs and organizations. |
+| `src/services/nsf` | NSF client, filters, query rewrite, award numbers, award mapping, plain text, contact masking, programs and organizations. |
 | `src/services/cohort` | Reading a whole set of awards, its totals, the cursor store, and the SQL tables. |
 | `skills` | The skill published to agents that use the server. |
 | `scripts` | Build, devcheck, and lint tooling. |

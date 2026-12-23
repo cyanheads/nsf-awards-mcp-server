@@ -4,7 +4,7 @@ description: Gates and identifier hops for the nsf_* tools over National Science
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.0"
+  version: "1.1"
 ---
 
 ## Scope
@@ -26,17 +26,18 @@ Who NSF funded, for what, and how much it committed, read live from NSF's award 
 
 ### Before quoting a dollar figure
 
-- **Only `by_obligation_year` belongs to a year.** `by_state`, `by_awardee`, `by_program`, and every other breakdown hold whole-life money, so they can't rank states or institutions for one year. In one program California was third by whole-life money and sixth in fiscal year 2025. For a one-year ranking use the SQL under Workflows, or run one analysis per state or institution and read that year in each.
-- **The first rows of `by_obligation_year` are undercounts, not small budgets,** because an award can receive money for years after it is made. For one fiscal year or a trend, start the award dates six fiscal years before the first year you will report, leave the end open, and drop the earlier rows. The fiscal year in progress is still filling.
-- **About 111,000 awards from before 1976 carry no award date, type, investigator, program, or directorate.** A total for a state or institution with no dates includes them, their money in `unallocated_amount` and their awards under `Not given`; a filter on any of those fields leaves them out. Start dates are real, so an earliest start date of 1976-01-01 excludes them and a latest one of 1975-12-31 picks that era.
+- **For one fiscal year, send `fiscal_year`.** Every figure is then that year's money, so `by_state`, `by_awardee`, and `largest_awards` rank that year. Without it those hold whole-life money: in one program California was third by whole-life money and sixth in fiscal year 2025.
+- **For a trend, choose awards by expiration date.** Set the earliest expiration date to the first day of the first year you will report (2020-10-01 for fiscal 2021), no earlier than fiscal 1980, and send no other date filter or status. Read that year and later ones in `by_obligation_year`, and drop the earlier rows, which are undercounts, not small budgets. Choosing by award date misses long-running awards: for Colorado in fiscal 2025, awards made since 2018-10-01 give $221M and the expiration date gives $353M.
+- **If a set is over 25,000 awards,** split a trend by start date into windows that don't overlap and add up the same year from each. With `fiscal_year`, which takes no dates, split by directorate or state.
+- **About 111,000 awards from before 1976 carry no award date, type, investigator, program, directorate, country, or place of performance.** A total for a state or institution with no dates includes them, their awards under `Not given` and their money in `unallocated_amount`, or in `unsplit_awards` with `fiscal_year`; a filter on any of those fields leaves them out, so a total for the country United States misses them, though most have a state. Start dates are real, so an earliest start date of 1976-01-01 excludes them and a latest one of 1975-12-31 picks that era.
 - **A program's total includes awards it only co-funds,** and NSF doesn't publish each program's share. The row for its code in `by_program` is the awards it managed. Report that figure as "awards managed by the program", since other programs can have paid into those too. An initiative such as CAREER tags awards that many programs manage, so read its total and not a `by_program` row.
-- **The money in `terminated` is what NSF had committed, not what was cut.** NSF often leaves the obligation untouched: an award ended in 2025 still shows its full $1,006,773 here, while USAspending shows $704,517 paid. Look up each award in USAspending before saying what was lost. Its payment data can start partway through an older award, so compare the obligation in its account data with the total obligation before subtracting. Date any count, because an award that is reinstated seems to lose the mark. Some terminated awards still read as active, so count them by `terminated`.
+- **The money in `terminated` is what NSF had committed, not what was cut.** NSF often leaves the obligation untouched: 1901031, ended in 2025, still shows its full $1,006,773 here, while USAspending shows $704,517 paid. Look up each award in USAspending before saying what was lost. Its payment data can start partway through an older award, so compare the obligation in its account data with the total obligation before subtracting. Date any count, because an award that is reinstated seems to lose the mark. Some terminated awards still read as active, so count them by `terminated`.
 - **An award at $0 had all its money taken back.** That can mean it moved with its investigator to a new institution under a new number: 1914552 shows $0 here, and 2006194 has its title, its investigator, and the money. Search the title before you call it cancelled.
 
 ### Before describing a field or division over time
 
 - **A division that collapses or appears around 2026 was renumbered.** Awards still running moved to a new division code, and most that had ended kept the old one. Either code alone shows a false trend: for mathematics in one state the old division falls from $2.5M in 2021 to $0.05M in 2025, while the two together go from $5.0M to $4.1M.
-- **Find both codes yourself.** A notice names the other code for some divisions and not for others: a search on MMS never mentions DMS. nsf_list_reference topic organizations marks the divisions created in 2026; match the field by name. No date separates the two sets, so always take both.
+- **Take both codes.** A call searches one. Its notice names the other, or lists several when NSF split the division or gave it a new field: pick the one for yours (mathematics is DMS before and MMS after), make a second call, and add the two. nsf_list_reference topic organizations marks the divisions created in 2026. No date separates the two sets.
 - In any `by_division` list, add the old and new rows of one field.
 - If the question is really about one program, filter by the program. Its code spans the change, and both divisions come back together.
 
@@ -44,9 +45,10 @@ Who NSF funded, for what, and how much it committed, read live from NSF's award 
 
 - **An institution's full name can still miss,** because the awardee can be its foundation or university system. "Georgia Institute of Technology" matches no awardee; more than 5,000 awards are under Georgia Tech Research Corporation. When an institution finds little, put its everyday name in the query with its state, read the awardee on those rows, and filter by that.
 - **A UEI misses awards that carry none,** mostly old ones: one university has 9,498 awards by name and 8,005 by UEI. Use the name for history.
-- **A partner is not an awardee.** An institution that takes part in another's award appears only in the abstract, so check the query as well as the awardee filter.
+- **A partner is not an awardee.** Check the performance site filter for work done at an institution while another holds the award (39 awards are carried out at Oak Ridge National Laboratory, 25 of them held by others), and the query for a partner named only in the abstract. A fellow holds their own award, so look for an institution's fellows by performance site and award type, for those who started in 2012 or later.
 - **For awards before about 1990 a topic search sees little more than titles.** Try broader title words, an investigator, or an institution, and say that only titles were searched.
-- **A word matches only as written.** With start dates from 2018 through 2020, `permafrost microbe` finds nothing, `permafrost microbial` 15 awards, and `permafrost microb*` 21. End a word with `*` before you call a topic unfunded.
+- **A word matches only as written.** With start dates from 2018 through 2020, `permafrost microbe` finds nothing, `permafrost microbial` 15 awards, and `permafrost microb*` 21. End a word with `*` before you call a topic unfunded. An accented word also finds its plain spelling, but not the reverse: a search for El Nino finds 845 of the 1,061 awards that El Niño finds, so send the accented form.
+- **A missing passage in a cut report proves nothing.** `project_outcomes_cut_by_nsf: true` means NSF no longer has the end of the report.
 - Word the answer as "NSF lists no award matching this". A proposal that was declined looks exactly the same.
 
 ### Before saying "this person"
@@ -54,13 +56,14 @@ Who NSF funded, for what, and how much it committed, read live from NSF's award 
 - **The tools return no person identifier.** One common first and last name matched 44 awards at 22 institutions. List the awards, then group them by middle initial, field, institution, and dates before you count any as one person's.
 - A new institution alone doesn't mean a new person, because people move. Different fields, or awards running at the same time in unrelated places, do suggest two. An ORCID or OpenAlex author on a listed paper can settle it.
 - **Never total a name.** An analysis by name adds namesakes together and includes awards where the person is only a co-investigator. Narrow it to one institution at a time, and call the result "awards on which they are an investigator", since the money goes to the institution.
+- **NSF records most names without accents.** One accented last or first name is searched both ways, but a name of several words, with a hyphen or an apostrophe, or a program officer only as typed: repeat the call without accents. An unaccented name never finds the accented one, so try that spelling too.
 - A first name matches only as NSF records it, so Chris misses Christopher. When it finds too little, send the first letter alone, which finds every name that starts with it, and pick from the rows.
 
 ## Workflows
 
 ### SQL over sets of awards
 
-Where nsf_dataframe_query is listed, a finished nsf_analyze_funding stages an awards table and an obligations table, and its `dataset` field names both along with their `canvas_id`. Call nsf_dataframe_describe with that id for the column names, then nsf_dataframe_query. Send the same `canvas_id` with the next analysis to put its tables beside the first. Each use of a canvas moves its `expires_at` later; once it passes, run the analyses again. Where the tool isn't listed, run one analysis per group and compare the results.
+Where nsf_dataframe_query is listed, a finished nsf_analyze_funding stages an awards table and an obligations table, and its `dataset` field names both along with their `canvas_id`. Call nsf_dataframe_describe with that id for the column names, then nsf_dataframe_query. Send the same `canvas_id` with the next analysis to put its tables beside the first. Each use of a canvas moves its `expires_at` later, up to seven days after it was made; once it passes, run the analyses again. Where the tool isn't listed, run one analysis per group and compare the results.
 
 **One field across the reorganization.** Analyze the old division, then the new one on the same canvas with the same other filters. An award has one division, so the sets never overlap:
 
@@ -70,7 +73,7 @@ FROM (SELECT * FROM obligations_old UNION ALL SELECT * FROM obligations_new)
 GROUP BY fiscal_year ORDER BY fiscal_year
 ```
 
-**One fiscal year by state, institution, or program:**
+**One fiscal year, cut another way.** `fiscal_year` alone ranks states, institutions, programs, and awards. For anything else, such as states within the awards one program managed, run the analysis with `fiscal_year` and filter the obligations table by year too, because the tables hold the whole life of each award:
 
 ```sql
 SELECT a.awardee_state, SUM(o.amount) AS obligated
@@ -79,7 +82,7 @@ WHERE o.fiscal_year = 2025
 GROUP BY a.awardee_state ORDER BY obligated DESC
 ```
 
-Add `AND a.managing_program_code = '127100'` to keep the money of awards that program managed. Sum `o.amount` after this join, never `a.obligated_amount`, which repeats for every year of an award.
+Add `AND a.managing_program_code = '127100'` to keep the money of awards that program managed. Sum `o.amount` after this join, never `a.obligated_amount`, which repeats for every year of an award. No breakdown goes by country; group by `a.awardee_country` for that.
 
 - **Two programs, topics, or people can share awards.** Combine their awards tables with `UNION`, which drops the repeats. `UNION ALL` is safe only for sets that can't overlap, such as two divisions.
 - **Look for an initiative code in `program_reference_codes` only.** In `program_element_codes`, a pattern for `1045` also catches program `104500`. Equality fails in both columns, because most awards list several codes: in one set `= '1045'` found 1 of 53.
