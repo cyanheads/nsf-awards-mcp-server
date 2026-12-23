@@ -1,9 +1,10 @@
 /**
  * @fileoverview NSF directorates and divisions: the list NSF serves over a bundled copy, and the
- * resolution of an abbreviation or code to the one code NSF's search takes.
+ * resolution of an abbreviation, name, or code to the one code NSF's search takes.
  * @module services/nsf/organizations
  */
 
+import { foldName } from './fold-name.js';
 import type { NsfCall, NsfClient } from './nsf-client.js';
 
 /** NSF's list as served in December 2026, used until a live copy is read. */
@@ -134,6 +135,11 @@ const SUPPLEMENT: ReadonlyArray<readonly [string, string]> = [
   ['01150000', 'OPP - Office of Polar Programs'],
 ];
 
+/** Every abbreviation on the list that comes with the server. */
+export const ORGANIZATION_ABBREVIATIONS: ReadonlySet<string> = new Set(
+  [...BUNDLED_NAMES, ...SUPPLEMENT].map(([, text]) => text.slice(0, text.indexOf(' '))),
+);
+
 const HOUR_MS = 60 * 60 * 1_000;
 const DAY_MS = 24 * HOUR_MS;
 
@@ -188,8 +194,7 @@ export class OrganizationList {
   entries(): OrganizationEntry[] {
     return [...this.byCode.keys()].sort().map((code) => {
       const level = levelOf(code);
-      const parent =
-        level === 'division' ? this.byCode.get(`${code.slice(0, 2)}000000`) : undefined;
+      const parent = level === 'division' ? this.byCode.get(directorateOf(code)) : undefined;
       return {
         code,
         directorate: parent?.abbreviation,
@@ -200,27 +205,35 @@ export class OrganizationList {
     });
   }
 
-  /** The code for an abbreviation or 8-digit code. A refusal never repeats `value`. */
+  /** The code for an abbreviation, a name, or an 8-digit code. A refusal never repeats `value`. */
   resolve(level: OrganizationLevel, value: string): OrganizationMatch {
     const wanted = value.toUpperCase();
     if (/^\d{8}$/.test(wanted))
       return levelOf(wanted) === level ? this.accept(wanted) : wrongLevel(level);
 
-    const named = this.all().filter(({ abbreviation }) => abbreviation.toUpperCase() === wanted);
+    const abbreviated = this.all().filter(
+      ({ abbreviation }) => abbreviation.toUpperCase() === wanted,
+    );
+    const named =
+      abbreviated.length > 0
+        ? abbreviated
+        : this.all().filter(({ name }) => fieldOf(name) === fieldOf(value));
     const matches = named.filter(({ code }) => levelOf(code) === level);
     if (matches.length === 0)
       return named.length > 0
         ? wrongLevel(level)
         : {
             ok: false,
-            message: `${level} is not on NSF's list. Send an abbreviation such as ${level === 'division' ? 'MMS' : 'MPS'}, or an 8-digit code.`,
+            message: `${level} is not on NSF's list. Send its full name, an abbreviation such as ${level === 'division' ? 'MMS' : 'MPS'}, or an 8-digit code.`,
           };
     const current = matches.filter(({ code }) => isFrom2026(code));
     const [match, another] = current.length > 0 ? current : matches;
-    if (match && !another) return this.accept(match.code);
+    // Only a shared abbreviation ties a 2026 division to an older one, and the notice goes by it.
+    const areOneField = new Set(matches.map(({ abbreviation }) => abbreviation)).size === 1;
+    if (match && !another && areOneField) return this.accept(match.code);
     return {
       ok: false,
-      message: `${level} has several codes under that abbreviation. Send one of them instead: ${matches.map(({ code, name }) => `${code} (${name})`).join(', ')}.`,
+      message: `${level} has several codes under that abbreviation or name. Send one of them instead: ${matches.map(({ code, name }) => `${code} (${name})`).join(', ')}.`,
     };
   }
 
@@ -237,13 +250,19 @@ export class OrganizationList {
   private noticeFor(code: string): string | undefined {
     const organization = this.byCode.get(code);
     if (!organization) return `NSF's organization list does not have ${code}; it was used as sent.`;
-    if (levelOf(code) === 'directorate') return;
+    if (levelOf(code) === 'directorate') {
+      const divisions = this.divisionsNamedAs(organization);
+      if (divisions.length === 0) return;
+      const [noun, each] =
+        divisions.length > 1 ? ['divisions', 'each code'] : ['division', 'that code'];
+      return `${organization.abbreviation} ${code} shares its name with the ${noun} ${codesOf(divisions)}, whose awards are not part of this directorate; for those, send ${each} as division instead.`;
+    }
 
     const divisions = this.all().filter((other) => levelOf(other.code) === 'division');
     const isNamesake = ({ abbreviation }: Organization) =>
       abbreviation === organization.abbreviation;
     const isInSameDirectorate = (other: Organization) =>
-      other.code.slice(0, 2) === code.slice(0, 2);
+      directorateOf(other.code) === directorateOf(code);
     // Polar programs moved between directorates before 2026 and kept their name.
     const namesakes = divisions.filter((other) => isNamesake(other) && other.code !== code);
     if (!namesakes.every(isInSameDirectorate))
@@ -256,10 +275,34 @@ export class OrganizationList {
     if (isFrom2026(code))
       return twin
         ? `${organization.abbreviation} names two divisions. This used ${code}, which holds awards still running at the 2026 reorganization; most awards that had already ended are under ${twin.code}, so repeat the call with that code for the rest.`
-        : undefined;
+        : `${organization.abbreviation} ${code} was created in the 2026 reorganization and holds awards still running then. ${this.whereEndedAwardsAre(code, otherEra)}`;
     const successors = twin ? [twin] : otherEra;
     if (successors.length === 0) return;
-    return `Awards still running at the 2026 reorganization moved from ${code} to ${successors.length > 1 ? 'one of ' : ''}${successors.map((next) => `${next.abbreviation} ${next.code}`).join(', ')}; repeat the call with the new code for those.`;
+    return `Awards still running at the 2026 reorganization moved from ${code} to ${successors.length > 1 ? 'one of ' : ''}${codesOf(successors)}; repeat the call with the new code for those.`;
+  }
+
+  /** For a 2026 division without a namesake: the codes NSF's list offers for its field's past. */
+  private whereEndedAwardsAre(code: string, older: Organization[]): string {
+    const directorate = this.byCode.get(directorateOf(code));
+    if (older.length > 0)
+      return `Most awards that had already ended are under one of the older divisions of ${directorate?.abbreviation ?? 'its directorate'}: ${codesOf(older)}; repeat the call with the one for this field.`;
+    // The 2026 offices were divisions of other directorates before, under the same names.
+    const former = directorate ? this.divisionsNamedAs(directorate) : [];
+    if (former.length === 0)
+      return 'NSF lists no older division for it, so search by topic to find the codes of awards that had already ended.';
+    const [share, each] = former.length > 1 ? ['share', 'each code'] : ['shares', 'that code'];
+    return `Most awards that had already ended are under ${codesOf(former)}, which ${share} the name of its directorate; repeat the call with ${each} for those.`;
+  }
+
+  /** Divisions of other directorates that have a directorate's abbreviation or name. */
+  private divisionsNamedAs(directorate: Organization): Organization[] {
+    return this.all().filter(
+      (other) =>
+        levelOf(other.code) === 'division' &&
+        directorateOf(other.code) !== directorate.code &&
+        (other.abbreviation === directorate.abbreviation ||
+          fieldOf(other.name) === fieldOf(directorate.name)),
+    );
   }
 }
 
@@ -297,9 +340,26 @@ export class OrganizationDirectory {
   }
 }
 
+/** `Division Of Chemistry` and `Chemistry Section` as `chemistry`, to compare names by their field. */
+function fieldOf(name: string): string {
+  return foldName(name.replace(/\s*\([^)]*\)$/, '').replaceAll('&', ' and '))
+    .replace(/^(?:directorate for|div(?:ision)? of|office of)(?: the)? /, '')
+    .replace(/ (?:division|section)$/, '');
+}
+
 /** A code ending in six zeros is a directorate; any other is a division of the same two digits. */
 function levelOf(code: string): OrganizationLevel {
   return code.endsWith('000000') ? 'directorate' : 'division';
+}
+
+/** Code of the directorate that an organization is, or is part of. */
+function directorateOf(code: string): string {
+  return `${code.slice(0, 2)}000000`;
+}
+
+/** `AST 03020000, CHE 03090000`. */
+function codesOf(organizations: Organization[]): string {
+  return organizations.map(({ abbreviation, code }) => `${abbreviation} ${code}`).join(', ');
 }
 
 /** NSF numbered the divisions of its 2026 reorganization from 20 up. */
