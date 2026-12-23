@@ -155,6 +155,50 @@ describe('maskContacts', () => {
     );
   });
 
+  it.each([
+    ['a tag inside', 'By alind<i>qvist</i>@example.edu now', 'By [email withheld] now'],
+    ['a tag before it', 'By <i>alindqvist</i>@example.edu now', 'By <i>[email withheld] now'],
+    ['tags around the sign', 'By alindqvist <b>@</b> example.edu now', 'By [email withheld] now'],
+    [
+      'a tag of any name',
+      'By alindqvist<wbr class="x">@example.edu now',
+      'By [email withheld] now',
+    ],
+    ['a comment inside', 'By alindqvist<!-- at -->@example.edu now', 'By [email withheld] now'],
+    ['an entity', 'By alindqvist&#64;example.edu now', 'By [email withheld] now'],
+    ['an entity at its end', 'By alindqvist@example.ed&#117; now', 'By [email withheld] now'],
+    ['an entity nobody sees', 'By alindqvist&shy;@example.edu now', 'By [email withheld] now'],
+    [
+      'entities for spaces and dashes',
+      'Call (206)&nbsp;555&#8209;0100 now',
+      'Call [phone withheld] now',
+    ],
+    ['tags between digits', 'Call 206-<b>555</b>-0100 now', 'Call [phone withheld] now'],
+    [
+      'a tag that holds it',
+      '<a href="mailto:alindqvist@example.edu">Avery</a>',
+      '<a href="mailto:[email withheld]">Avery</a>',
+    ],
+    ['only brackets around it', 'Avery <alindqvist@example.edu>', 'Avery <[email withheld]>'],
+    [
+      'one in a tag and one that a tag divides',
+      '<a title="alindqvist@example.edu">a</a>lindqvist@example.edu',
+      '<a title="[email withheld]">[email withheld]',
+    ],
+  ])('masks a detail with %s and keeps the text beside it', (_case, text, masked) => {
+    expect(maskContacts(text)).toBe(masked);
+  });
+
+  it.each([
+    'over 5 <i>m</i> @ 30 <b>m</b> depth',
+    'for x<y@z and a<b',
+    'award 24<b>00001</b>, 1420634',
+    'AT&T &amp; R&D; &foo; &#64 reefs.edu',
+    '10.5555/206<b>-555</b>-0100',
+  ])('leaves markup that hides no detail: %s', (text) => {
+    expect(maskContacts(text)).toBe(text);
+  });
+
   it('keeps the spacing and dashes around a detail', () => {
     expect(
       maskContacts('Reefs\u00A0\u2013  call\n\n206\u2013555\u20130100\u00A0\u2014 today'),
@@ -198,6 +242,9 @@ describe('maskContacts', () => {
     ['phone numbers in DOIs', '10.5555/206-555-0100 '],
     ['links and phone numbers with slashes', 'https://example.edu/ 206/555-0100 '],
     ['addresses', 'a@example.edu '],
+    ['tags', '<b>'],
+    ['tags that divide addresses', 'a<b>@</b>example.edu '],
+    ['entities', '&#64;'],
   ])('does twice the work for twice the text of %s', async (_case, text) => {
     expect(await growth((size) => maskContacts(text.repeat(size)), 500)).toBeLessThan(2.1);
   });
@@ -218,6 +265,13 @@ describe('maskContacts', () => {
     ['slashes', '206/'],
     ['hyphens', '206 - '],
     ['percent codes', '%40'],
+    ['tags', '<b>'],
+    ['tags that never end', '<b '],
+    ['a tag that never ends', 'a', '<b '],
+    ['comments that never end', '<!--'],
+    ['entities', '&nbsp;'],
+    ['entities that never end', '&#1'],
+    ['an entity that never ends', '1', '&#'],
   ])('gets through a long run of %s', (_case, text, before = '') => {
     const long = before + text.repeat(200_000 / text.length);
     expect(hasContacts(`${long} | alindqvist@example.edu`)).toBe(true);
@@ -263,6 +317,13 @@ describe('hasContacts', () => {
   ])('finds the detail in %s', (url) => {
     expect(hasContacts(url)).toBe(true);
   });
+
+  it.each(['alindqvist&#64;example.edu', 'alindqvist<b>@</b>example.edu', '206&#45;555&#45;0100'])(
+    'finds the detail that markup divides in %s',
+    (text) => {
+      expect(hasContacts(text)).toBe(true);
+    },
+  );
 
   it('accepts a percent sign that starts no code', () => {
     expect(hasContacts('100% of corals, %zz')).toBe(false);

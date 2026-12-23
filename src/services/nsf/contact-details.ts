@@ -4,6 +4,8 @@
  * @module services/nsf/contact-details
  */
 
+import { decodeEntities } from './plain-text.js';
+
 /** Half-open range of characters. */
 interface Span {
   end: number;
@@ -15,6 +17,16 @@ interface ContactSpan extends Span {
   replacement: string;
 }
 
+/** Text as the patterns read it. */
+interface Reading {
+  /** Where the source of each character ends and starts. Absent when nothing changed. */
+  ends?: number[];
+  plain: string;
+  starts?: number[];
+}
+
+/** A tag, a comment, or an entity, any of which can divide an address in text that isn't rendered. */
+const MARKUP = /<(?:\s?\/?[a-z]|!--)[^<>]*>|&(?:#\d{1,7}|#x[\da-f]{1,6}|[a-z][a-z\d]{1,31});/gi;
 /** Characters nobody sees, such as a soft hyphen, that would split an address for a pattern. */
 const INVISIBLE = /\p{Cf}/u;
 const DASH = /[\p{Pd}\u2212]/u;
@@ -23,8 +35,7 @@ const OTHER_WIDTH = /[\uFE50-\uFE6B\uFF01-\uFF5E]/;
 
 /**
  * `name@host.tld`, with `[at]`, `(at)`, `[dot]`, and `(dot)` accepted, and an apostrophe inside the
- * name. The lookbehind lets a match start only where a name starts, which keeps a long run of word
- * characters linear.
+ * name. The lookbehind lets a match start only where a name starts.
  */
 const EMAIL =
   /(?<![\p{L}\p{N}._%+-]['’]?)[\p{L}\p{N}._%+-]+(?:['’][\p{L}\p{N}._%+-]+)* ?(?:@|\[at\]|\(at\)) ?[\p{L}\p{N}_-]+(?:(?:\.| ?[[(]dot[\])] ?)[\p{L}\p{N}_-]+)*(?:\.| ?[[(]dot[\])] ?)\p{L}{2,}/giu;
@@ -69,9 +80,27 @@ const LINK = /\b(?:https?:\/\/|www\.)\S+/gi;
 const EMAIL_MARK = '[email withheld]';
 const PHONE_MARK = '[phone withheld]';
 
-/** Contact details in `text`, in order and apart. Overlapping matches count as one. */
+/**
+ * Contact details in `text`, in order and apart. Overlapping matches count as one. Text with markup
+ * is read twice, as it stands and as a browser would show it: an address can be inside a tag or
+ * divided by one.
+ */
 export function findContacts(text: string): ContactSpan[] {
-  const { plain, positions } = asRead(text);
+  const markup = [...text.matchAll(MARKUP)];
+  const matches = searchReading(asRead(text));
+  if (markup.length > 0) matches.push(...searchReading(asRead(text, markup)));
+
+  const contacts: ContactSpan[] = [];
+  for (const match of matches.sort(byStart)) {
+    const last = contacts.at(-1);
+    if (last && match.start < last.end) last.end = Math.max(last.end, match.end);
+    else contacts.push(match);
+  }
+  return contacts;
+}
+
+/** Every match in one reading, at its place in the source. */
+function searchReading({ ends, plain, starts }: Reading): ContactSpan[] {
   const find = (pattern: RegExp): Span[] =>
     Array.from(plain.matchAll(pattern), (match) => ({
       end: match.index + match[0].length,
@@ -91,22 +120,13 @@ export function findContacts(text: string): ContactSpan[] {
     ),
     () => find(DOI),
   );
-  const matches = [
+  return [
     ...emails.map((span) => ({ ...span, replacement: EMAIL_MARK })),
     ...phones.map((span) => ({ ...span, replacement: PHONE_MARK })),
-  ].sort(byStart);
-
-  const contacts: ContactSpan[] = [];
-  for (const match of matches) {
-    const last = contacts.at(-1);
-    if (last && match.start < last.end) last.end = Math.max(last.end, match.end);
-    else contacts.push(match);
-  }
-  if (!positions) return contacts;
-  return contacts.map(({ end, replacement, start }) => ({
-    end: (positions[end - 1] ?? 0) + 1,
+  ].map(({ end, replacement, start }) => ({
+    end: ends?.[end - 1] ?? end,
     replacement,
-    start: positions[start] ?? 0,
+    start: starts?.[start] ?? start,
   }));
 }
 
@@ -130,18 +150,28 @@ function isPagesAndYear(match: string): boolean {
 
 /**
  * `text` as a reader sees it: every run of white space is one space, every dash a hyphen, a
- * full-width character its usual form, and invisible characters are gone. `positions` maps each
- * character back, and is absent when nothing changed.
+ * full-width character its usual form, and invisible characters are gone. So is any `markup`, except
+ * that an entity is the character it names.
  */
-function asRead(text: string): { plain: string; positions?: number[] } {
-  if (!/[^\x20-\x7e]| {2}/.test(text)) return { plain: text };
-  const positions: number[] = [];
+function asRead(text: string, markup: RegExpExecArray[] = []): Reading {
+  if (markup.length === 0 && !/[^\x20-\x7e]| {2}/.test(text)) return { plain: text };
+  const starts: number[] = [];
+  const ends: number[] = [];
   let plain = '';
   let endsInSpace = false;
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    let character = text.charAt(index);
-    // Nearly all text is plain ASCII, and the checks below are slow on a long report.
+  let next = 0;
+  for (let start = 0, end = 0; start < text.length; start = end) {
+    end = start + 1;
+    let character = text.charAt(start);
+    const mark = markup[next];
+    if (mark?.index === start) {
+      next++;
+      end = start + mark[0].length;
+      character = character === '&' ? decodeEntities(mark[0]) : '';
+    }
+    if (character === '') continue;
+    const code = character.charCodeAt(0);
+    // Nearly all text is plain ASCII, which needs none of the checks below.
     if (code <= 0x20 || code >= 0x7f) {
       if (INVISIBLE.test(character)) continue;
       if (character.trim() === '') character = ' ';
@@ -151,9 +181,13 @@ function asRead(text: string): { plain: string; positions?: number[] } {
     if (character === ' ' && endsInSpace) continue;
     endsInSpace = character === ' ';
     plain += character;
-    positions.push(index);
+    // An entity can name more than one character, or be none.
+    for (let unit = 0; unit < character.length; unit++) {
+      starts.push(start);
+      ends.push(end);
+    }
   }
-  return { plain, positions };
+  return { ends, plain, starts };
 }
 
 /** `text` with each email address and phone number replaced by a marker. */

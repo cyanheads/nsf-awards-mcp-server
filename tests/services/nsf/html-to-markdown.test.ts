@@ -266,6 +266,17 @@ describe('htmlToMarkdown', () => {
       ],
       ['a phone number split by a tag', '<p>Call 206-<b>555</b>-0100 now</p>', `Call ${PHONE} now`],
       ['an address written with an entity', '<p>alindqvist&#64;example.edu</p>', EMAIL],
+      ['an address with an entity escaped twice', '<p>alindqvist&amp;#64;example.edu</p>', EMAIL],
+      [
+        'an address with an entity that a tag divides',
+        '<p>To alindqvist&amp;<i>#64;</i>example.edu now</p>',
+        `To ${EMAIL} now`,
+      ],
+      [
+        'an address with tags written as text',
+        '<p>alindqvist&lt;b&gt;@&lt;/b&gt;example.edu</p>',
+        EMAIL,
+      ],
       [
         'an address in a list item',
         '<ul><li>alindqvist<b>@example.edu</b></li></ul>',
