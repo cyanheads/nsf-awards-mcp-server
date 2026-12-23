@@ -1,12 +1,18 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.cyanheads/nsf-awards-mcp-server",
-  "description": "Search US National Science Foundation awards and total funding by state, institution, or program.",
+  "description": "Search US National Science Foundation awards, read full records, and total their funding by year.",
   "repository": {
     "url": "https://github.com/cyanheads/nsf-awards-mcp-server",
     "source": "github"
   },
   "version": "0.1.1",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://nsf-awards.caseyjhand.com/mcp"
+    }
+  ],
   "packages": [
     {
       "registryType": "npm",
@@ -23,7 +29,7 @@
         },
         {
           "name": "NSF_CLAMP_LIMITS",
-          "description": "Lowers a count above its cap and says so. false rejects the call instead.",
+          "description": "Lowers a limit or top above its cap and says so. false rejects the call instead.",
           "format": "boolean",
           "isRequired": false,
           "default": "true"
@@ -62,7 +68,7 @@
         },
         {
           "name": "NSF_CLAMP_LIMITS",
-          "description": "Lowers a count above its cap and says so. false rejects the call instead.",
+          "description": "Lowers a limit or top above its cap and says so. false rejects the call instead.",
           "format": "boolean",
           "isRequired": false,
           "default": "true"

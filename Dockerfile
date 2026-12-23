@@ -129,7 +129,7 @@ ENV NODE_ENV=production
 # OCI image metadata (https://github.com/opencontainers/image-spec/blob/main/annotations.md)
 ARG APP_VERSION
 LABEL org.opencontainers.image.title="nsf-awards-mcp-server"
-LABEL org.opencontainers.image.description="Search US National Science Foundation awards and total funding by state, institution, or program via MCP. STDIO or Streamable HTTP."
+LABEL org.opencontainers.image.description="Search US National Science Foundation (NSF) awards, read full records, and total their funding by year, program, institution, and state via MCP. STDIO or Streamable HTTP."
 LABEL org.opencontainers.image.licenses="Apache-2.0"
 LABEL org.opencontainers.image.version="${APP_VERSION}"
 LABEL org.opencontainers.image.source="https://github.com/cyanheads/nsf-awards-mcp-server"

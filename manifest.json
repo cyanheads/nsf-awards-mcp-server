@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "nsf-awards-mcp-server",
   "version": "0.1.1",
-  "description": "Search US National Science Foundation awards and total funding by state, institution, or program via MCP. STDIO or Streamable HTTP.",
+  "description": "Search US National Science Foundation (NSF) awards, read full records, and total their funding by year, program, institution, and state via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads"
   },
@@ -37,7 +37,7 @@
   "user_config": {
     "NSF_CLAMP_LIMITS": {
       "title": "Lower oversized limits",
-      "description": "Lowers a count above its cap and says so. Turn off to reject the call instead.",
+      "description": "Lowers a limit or top above its cap and says so. Turn off to reject the call instead.",
       "type": "boolean",
       "required": false,
       "default": true
