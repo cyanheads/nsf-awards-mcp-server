@@ -51,19 +51,21 @@ const MARKED: RawAward = {
   awardeeDistrictCode: 'zyxAwardeeDistrictCode',
   awardeePhone: '2065550111',
   awardeeZipCode: '999990112',
-  coPDPI: ['Rowan Achterberg zyxCoPi@example.edu'],
+  coPDPI: ['Rowan Achterberg zyxCoPi@example.edu', 'Imre Castellane zyxCoPi&#64;example.edu'],
   jrnl: [rawPublication({ artTitl: 'zyxPublication@example.edu', auth: 'zyxAuthor@example.edu' })],
   perfAddress: 'zyxPerfStreet 1',
   perfCity: 'zyxPerfCity',
   perfZipCode: '999990113',
-  pi: ['Avery Q Lindqvist zyxPi@example.edu'],
+  pdPIName: '',
+  pi: ['Avery Q Lindqvist zyxPi&#64;example.edu'],
   piEmail: 'zyxPiEmail@example.edu',
   piHomeAddress: 'zyxUnmappedAddress',
   piId: '000900114',
   poEmail: 'zyxPoEmail@example.gov',
   poPhone: '7035550115',
   projectOutComesReport: '<p>Write to zyxOut<b>comes@exam</b>ple.edu.</p>',
-  title: 'Coral reefs, zyxTitle@example.edu, 206 555 0126',
+  title:
+    'Coral reefs, zyxTitle@example.edu, 206 555 0126, zyxTitleEntity&#64;example.edu, zyxTitleTwice&amp;#64;example.edu, zyxTit<i>leTag</i>@example.edu',
 };
 /** A marked word, or the end of a marked number. */
 const MARKER = /zyx\w*|01[12]\d\b/gi;
@@ -77,8 +79,13 @@ const FELLOW_HOME: RawAward = {
 /** A university, a fellow at home, a fellow at a host institution, and one that can't be read. */
 const AWARDS = [
   rawAward({ ...MARKED, id: '2400001' }),
-  rawFellow({ ...FELLOW_HOME, id: '2400002' }),
-  rawFellow({ ...FELLOW_HOME, id: '2400003', perfLocation: 'Riverbend Institute' }),
+  rawFellow({ ...FELLOW_HOME, id: '2400002', perfCountryCode: 'SW' }),
+  rawFellow({
+    ...FELLOW_HOME,
+    id: '2400003',
+    perfCountryCode: 'SW',
+    perfLocation: 'Riverbend Institute',
+  }),
   rawAward({ ...MARKED, fundsObligated: ['zyxMoney@example.edu'], id: '2400004' }),
 ];
 
@@ -108,7 +115,12 @@ describe('contact details', () => {
       expect(found).toEqual([]);
     }
     const titles = await rowsOf(canvas_id, `SELECT DISTINCT title FROM ${awards}`);
-    expect(titles).toEqual([{ title: 'Coral reefs, [email withheld], [phone withheld]' }]);
+    expect(titles).toEqual([
+      {
+        title:
+          'Coral reefs, [email withheld], [phone withheld], [email withheld], [email withheld], [email withheld]',
+      },
+    ]);
     expectNoMarker(logs());
   });
 
@@ -117,7 +129,7 @@ describe('contact details', () => {
     const { output, text } = await describeCanvas(canvas_id);
     expectNoMarker(JSON.stringify(output) + text);
     const columns = output.tables.flatMap((table) => table.columns.map(({ name }) => name));
-    expect(columns).toHaveLength(29);
+    expect(columns).toHaveLength(30);
     expect(columns.filter((name) => /city|address|zip|mail|phone|abstract/.test(name))).toEqual([]);
   });
 
@@ -139,14 +151,14 @@ describe('a fellow', () => {
     const { awards_table: awards, canvas_id } = await stage();
     const rows = await rowsOf(
       canvas_id,
-      `SELECT id, performance_district AS district, performance_state AS state FROM ${awards} WHERE awardee_kind = 'person' ORDER BY id`,
+      `SELECT id, performance_district AS district, performance_state AS state, awardee_country AS country FROM ${awards} WHERE awardee_kind = 'person' ORDER BY id`,
     );
     expect(rows).toEqual([
-      { district: null, id: '2400002', state: null },
-      { district: null, id: '2400003', state: 'VT' },
+      { country: 'United States', district: null, id: '2400002', state: null },
+      { country: 'United States', district: null, id: '2400003', state: 'VT' },
     ]);
     const dump = JSON.stringify(await rowsOf(canvas_id, `SELECT * FROM ${awards}`));
-    expect(dump).not.toMatch(/VT00/);
+    expect(dump).not.toMatch(/VT00|Sweden/);
   });
 
   it('is not in the tables of a district at all, by number, name, or money', async () => {

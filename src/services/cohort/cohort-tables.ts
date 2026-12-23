@@ -31,6 +31,7 @@ const AWARD_COLUMNS = {
   awardee_kind: 'VARCHAR',
   awardee_uei: 'VARCHAR',
   awardee_state: 'VARCHAR',
+  awardee_country: 'VARCHAR',
   performance_state: 'VARCHAR',
   performance_district: 'VARCHAR',
   directorate: 'VARCHAR',
@@ -76,6 +77,7 @@ function toAwardRow(award: TotaledRow): TableRow<typeof AWARD_COLUMNS> {
     awardee_kind: awardee.kind,
     awardee_uei: awardee.kind === 'organization' ? awardee.uei : undefined,
     awardee_state: award.state,
+    awardee_country: award.country,
     performance_state: award.performanceState,
     performance_district: award.performanceDistrict,
     directorate: directorate.abbreviation,
@@ -112,7 +114,17 @@ export const CohortRecordSchema = z.object({
   filters: AppliedFiltersSchema.describe('Filters that chose the awards.'),
   cohort_total: z.number().describe("NSF's count of matching awards."),
   awards_read: z.number().describe('Awards read.'),
-  obligated_total: z.number().describe('Dollars obligated to the awards in the table, net.'),
+  obligated_total: z
+    .number()
+    .describe(
+      'Dollars obligated to the awards in the table, net: over their whole life, or in fiscal_year when that is there.',
+    ),
+  fiscal_year: z
+    .number()
+    .optional()
+    .describe(
+      'The one fiscal year that obligated_total covers. The table still holds the whole life of each award.',
+    ),
   read_at: z.string().describe('When the last award was read (ISO 8601).'),
 });
 
@@ -270,6 +282,7 @@ export class CohortTables {
             cohort_total: cohort.shownCounts.total,
             awards_read: cohort.shownCounts.awardsRead,
             obligated_total: breakdowns.cents / 100,
+            fiscal_year: cohort.fiscalYear,
             read_at: new Date().toISOString(),
           },
         },

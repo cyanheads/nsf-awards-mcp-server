@@ -10,6 +10,8 @@ import { AWARD_TYPE_CODES } from './reference-data.js';
 
 /** NSF answers a page that ends past this match as if nothing matched, and stops counting here. */
 export const REACHABLE_MATCHES = 10_000;
+/** Awards that one analysis totals at most. It reads more than {@link REACHABLE_MATCHES} in parts. */
+export const MOST_TOTALED = 25_000;
 /** Past this many matches NSF's two counts can differ slightly. */
 const EXACT_MATCHES = 3_000;
 

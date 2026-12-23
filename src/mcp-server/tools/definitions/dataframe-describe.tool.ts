@@ -94,6 +94,7 @@ export const dataframeDescribeTool = sqlOnly(
               field('Matching awards', String(cohort.cohort_total)),
               field('Awards read', String(cohort.awards_read)),
               field('Obligated', dollars(cohort.obligated_total)),
+              field('In fiscal year', cohort.fiscal_year?.toString()),
               field('Read', cohort.read_at),
             ]),
           renderTable(

@@ -154,6 +154,7 @@ describe('organizations', () => {
       ['Social, Behavioral, and Economic Sciences', ['04000000']],
       ['economic social', ['04000000']],
       ['MATHEMATICAL section', ['03210000']],
+      ['Mathématical section', ['03210000']],
       ['  polar   programs ', ['01020000', '01150000']],
       // Each word can be in a field of its own: abbreviation of the parent, kind, and code.
       ['mps division', ['03040000', '03210000']],
@@ -286,6 +287,8 @@ describe('query_syntax', () => {
     ['quantum sensing NOT computing', 'quantum AND sensing NOT computing'],
     ['(climate OR ocean) NOT policy', 'climate OR ocean NOT policy'],
     ['machine-learning', '"machine-learning"'],
+    ['CO₂', 'CO2'],
+    ['"El Niño"', '"El Niño" OR "El Nino"'],
   ])('shows %s as sent', async (query, sent) => {
     const { entry } = await list('query_syntax');
     expect(entry(query)?.details).toContain(`Sent to NSF as: ${sent}`);
@@ -349,10 +352,20 @@ describe('fields', () => {
     ['obligations_by_fiscal_year', /October through September/],
     ['active', /expiration_date.*not started is active/],
     ['terminated', /can still show the full award\. Reinstated awards/],
-    ['by_obligation_year', /by the fiscal year NSF committed them/],
+    [
+      'by_obligation_year',
+      /by the fiscal year NSF committed them.*one year, send fiscal_year and no date filter.*first day of the first year as expiration_date_from and no other date filter/,
+    ],
     ['by_award_year', /awards made in each fiscal year, whenever the money was committed/],
-    ['unallocated_amount', /With by_obligation_year it adds to obligated_total/],
-    ['awardee.kind', /city of a person is withheld/],
+    ['fiscal_year', /every figure count only the money NSF committed in that .*from 1978/],
+    [
+      'obligated_total',
+      /their whole-life money\. With fiscal_year, only what NSF committed in that/,
+    ],
+    ['unallocated_amount', /With by_obligation_year it adds to obligated_total.*unsplit_awards/],
+    ['unsplit_awards', /whole-life dollars.*in no other figure/],
+    ['largest_awards', /largest first.*ends at 500 awards.*individual has no awardee/],
+    ['awardee.kind', /city of a person is withheld.*host institution, with its state and country/],
     ['[email withheld]', /\[phone withheld\].*never returned/],
   ])('say of %s what the figures rest on', async (field, meaning) => {
     const { entry } = await list('fields');
@@ -372,6 +385,13 @@ describe('fields', () => {
 });
 
 describe('coverage', () => {
+  it('names each filter that misses awards from before 1976', async () => {
+    const { entry } = await list('coverage');
+    expect(entry('Awards before 1976')?.details).toContain(
+      'Filters on award date, award type, person, program, directorate, division, country, or place of performance miss them',
+    );
+  });
+
   it.each([
     /declined proposals/,
     /success rate/,
@@ -406,19 +426,22 @@ describe('coverage', () => {
   it('says how many awards nsf_analyze_funding totals', async () => {
     const { entry } = await list('coverage');
     expect(entry('10,000 matches')?.details).toContain(
-      'nsf_analyze_funding totals at most 9,999 awards',
+      'nsf_analyze_funding totals at most 25,000 awards',
     );
-    nsf.answerAll(REFINE, () => new Response('', { status: 404 }));
-    // Both counts are answered. Pages of awards never come, so the second call ends unfinished.
-    for (const total of [10_000, 9_999])
-      nsf.answer(AWARDS, () => Response.json(awardsBody([], total)));
+    nsf.answerAll(ORGANIZATIONS, () => new Response('', { status: 404 }));
+    // NSF counts 10,000 of either set, and its counting service the real number. Nothing else
+    // comes, so the second call ends unfinished.
+    for (const total of [25_001, 25_000]) {
+      nsf.answer(AWARDS, () => Response.json(awardsBody([], 10_000)));
+      nsf.answer(REFINE, () => Response.json(countsBody({ sizes: [['3', total]] })));
+    }
     nsf.answerAll(AWARDS, neverAnswer);
     const analyze = async () => {
       const result = await succeed(() => runToolContract(analyzeFundingTool, { query: 'coral' }));
       return result.structuredContent;
     };
     expect(await analyze()).toMatchObject({ error: { data: { reason: 'cohort_too_large' } } });
-    expect(await analyze()).toMatchObject({ cohort_total: 9_999, complete: false });
+    expect(await analyze()).toMatchObject({ awards_read: 0, complete: false });
   });
 });
 

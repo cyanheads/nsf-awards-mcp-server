@@ -1,42 +1,39 @@
 /**
- * @fileoverview One set of awards on its way to a total: what has been read, what hasn't, and the
- * breakdowns once everything has. It is the record behind a cursor, and calls can share it.
+ * @fileoverview One set of awards on its way to a total: the lists NSF serves it in, the awards that
+ * have been read, and the breakdowns once all have. It is the record behind a cursor, and calls can
+ * share it.
  * @module services/cohort/cohort
  */
 
 import { randomBytes } from 'node:crypto';
-import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import type { AwardFilterInput, NormalizedFilters } from '@/services/nsf/award-filters.js';
 import { type CohortRow, toCohortRow } from '@/services/nsf/award-mapper.js';
 import { REACHABLE_MATCHES } from '@/services/nsf/match-counts.js';
 import { type AwardPage, formatChanged } from '@/services/nsf/nsf-client.js';
+import { AwardList, type CountedList, type PageRange } from './award-list.js';
 import { type Breakdowns, summarize, type TotaledRow, totaledRows } from './breakdowns.js';
 import type { Staging } from './cohort-tables.js';
-
-/** Places in NSF's list of the awards: `start` and up, below `end`. */
-export interface PageRange {
-  end: number;
-  start: number;
-}
+import { StartWindows } from './start-windows.js';
 
 /** What a cohort is made from. */
 interface CohortSource {
   filters: NormalizedFilters;
+  /** The one fiscal year to total. Without it, awards are totaled over their whole lives. */
+  fiscalYear?: number | undefined;
   /** The filters as they were sent. */
   input: AwardFilterInput;
+  /** Queries that together find every award of the set, and none of them twice. */
+  parts: CountedList[];
   tenantId: string | undefined;
-  /** NSF's count of matching awards, below {@link REACHABLE_MATCHES}. */
-  total: number;
 }
 
-/**
- * Every place in the list is in one of four states: not handed out yet, held by a page that is
- * being read, unread after a page gave it back, or done.
- */
+/** A set of awards. None can be read before every list of it is known to be short enough. */
 export class Cohort {
   /** Names this record to its caller. Can't be guessed. */
   readonly cursor = randomBytes(16).toString('hex');
   readonly filters: NormalizedFilters;
+  /** The one fiscal year its figures cover, or `undefined` for whole lives. */
+  readonly fiscalYear: number | undefined;
   readonly input: AwardFilterInput;
   readonly tenantId: string | undefined;
   /** Canvas to put its tables on once it is finished. Without one, they get a new canvas. */
@@ -47,31 +44,36 @@ export class Cohort {
   readers = 0;
   /** Its SQL tables, under way or done, for every call that shares the cohort. Never rejects. */
   tables: Promise<Staging> | undefined;
+  /** Finds its lists. */
+  readonly windows: StartWindows;
 
+  /** By award number, so an award that turns up in two lists counts once, as it came last. */
   private readonly rows = new Map<string, CohortRow>();
-  private count: number;
-  private hasCountMoved = false;
-  /** Ranges given back, lowest first. */
-  private unread: PageRange[] = [];
-  /** Places below this one were handed out. Growth of the list moves only its end. */
-  private frontier = 0;
-  private held = 0;
-  /** Ranges where NSF had no award, although it counts some there. */
-  private vacant: PageRange[] = [];
-  /** End of the furthest range that held an award. */
-  private readTo = 0;
+  private found: AwardList[] | undefined;
   private result: { awardsRead: number; breakdowns: Breakdowns } | undefined;
 
-  constructor({ filters, input, tenantId, total }: CohortSource) {
+  constructor({ filters, fiscalYear, input, parts, tenantId }: CohortSource) {
     this.filters = filters;
+    this.fiscalYear = fiscalYear;
     this.input = input;
     this.tenantId = tenantId;
-    this.count = total;
+    this.windows = new StartWindows(parts);
   }
 
-  /** NSF's latest count of matching awards. */
+  /** Whether NSF has counted the whole set, so that it can be read. */
+  get isCounted(): boolean {
+    return this.lists !== undefined;
+  }
+
+  /**
+   * NSF's latest count of matching awards. Until the set is counted it is the least there can be:
+   * the 10,000 where NSF stops counting, or the awards read before a list had to be cut again.
+   */
   get total(): number {
-    return this.count;
+    return (
+      this.lists?.reduce((sum, { total }) => sum + total, 0) ??
+      Math.max(REACHABLE_MATCHES, this.rows.size)
+    );
   }
 
   get awardsRead(): number {
@@ -81,85 +83,71 @@ export class Cohort {
   /**
    * The counts a caller sees. In a district NSF also counts awards to people, which no figure
    * includes and which must not show even as a number. Until every award is read nobody knows how
-   * many those are, so the total is rounded up.
+   * many those are, so the total over all lists is rounded up.
    */
   get shownCounts(): { awardsRead: number; total: number } {
     const { awardsRead, total } = this;
     if (this.filters.applied.performance_district === undefined) return { awardsRead, total };
-    if (!this.result) return { awardsRead, total: Math.ceil(total / 250) * 250 };
+    if (!this.result) {
+      const people = this.rows.values().filter(({ awardee }) => awardee.kind === 'person');
+      return {
+        awardsRead: awardsRead - people.toArray().length,
+        total: Math.ceil(total / 250) * 250,
+      };
+    }
     const { leftOutCount } = this.result.breakdowns;
     return { awardsRead: awardsRead - leftOutCount, total: total - leftOutCount };
   }
 
   /** Whether NSF's count changed during the read, or differs from the awards it sent. */
   get isOffCount(): boolean {
-    return this.hasCountMoved || this.awardsRead !== this.count;
+    return (
+      this.awardsRead !== this.total ||
+      (this.lists ?? []).some(({ hasCountMoved }) => hasCountMoved)
+    );
   }
 
   /** Whether a page could be read now. False while other pages hold all that is left. */
   get hasUnread(): boolean {
-    return this.unread.length > 0 || this.frontier < this.end;
+    return (this.lists ?? []).some(({ hasUnread }) => hasUnread);
   }
 
   get isFinished(): boolean {
     return this.result !== undefined;
   }
 
-  private get end(): number {
-    return Math.min(this.count, REACHABLE_MATCHES);
+  /** What NSF serves of the set, in the order it is read. */
+  private get lists(): AwardList[] | undefined {
+    this.found ??= this.windows
+      .lists()
+      ?.map((list, _index, { length }) => new AwardList(list, length === 1));
+    return this.found;
   }
 
   /** Hands out the next `size` places at most. Whoever takes a range gives it back, read or not. */
   take(size: number): PageRange | undefined {
-    const returned = this.unread.shift();
-    const { end: limit, start } = returned ?? { end: this.end, start: this.frontier };
-    if (start >= limit) return;
-    const end = Math.min(start + size, limit);
-    if (!returned) this.frontier = end;
-    else if (end < limit) this.unread.unshift({ end: limit, start: end });
-    this.held += 1;
-    return { end, start };
+    return this.lists?.find(({ hasUnread }) => hasUnread)?.take(size);
   }
 
   /** Takes back a range that was not read. */
   putBack(range: PageRange): void {
-    this.held -= 1;
-    this.addUnread(range);
+    range.list.putBack(range);
   }
 
   /**
-   * Takes back a range with what NSF sent for it. What a short page left out is unread again.
-   *
-   * NSF's count can be too high, so a range without awards past the last one read is the end of the
-   * list. Anywhere else NSF contradicts itself.
+   * Takes back a range with what NSF sent for it. A list in which NSF now counts more awards than it
+   * serves, because it grew or was counted wrong, is cut and the set counted again.
    * @throws `nsf_unavailable` for a page that can't be empty. The range stays with the caller.
    */
-  receive(range: PageRange, { rows, total }: AwardPage): void {
-    const isEmpty = rows.length === 0;
-    if (isEmpty && (range.start === 0 || range.start < this.readTo || total === 0))
-      throw serviceUnavailable('NSF sent no awards where it had counted some.', {
-        reason: 'nsf_unavailable',
-      });
-
-    this.held -= 1;
-    if (total !== this.count) {
-      this.count = total;
-      this.hasCountMoved = true;
-    }
-    if (isEmpty) {
-      this.vacant.push(range);
-      return;
-    }
-    for (const row of rows) this.rows.set(row.id, toCohortRow(row));
-    const start = range.start + rows.length;
-    const end = Math.min(range.end, this.end);
-    if (start < end) this.addUnread({ end, start });
-
-    // Awards past a vacant range show that it was not the end of the list, so it is read again.
-    this.readTo = Math.max(this.readTo, start);
-    const isInside = (vacant: PageRange) => vacant.start < this.readTo;
-    this.addUnread(...this.vacant.filter(isInside));
-    this.vacant = this.vacant.filter((vacant) => !isInside(vacant));
+  receive(range: PageRange, page: AwardPage): void {
+    range.list.receive(range, page);
+    for (const row of page.rows) this.rows.set(row.id, toCohortRow(row));
+    const index =
+      range.list.total < REACHABLE_MATCHES ? -1 : (this.found?.indexOf(range.list) ?? -1);
+    // Pages of the old lists can still come in. Their awards count, their places no longer do.
+    if (index < 0) return;
+    this.windows.reopen(index);
+    this.found = undefined;
   }
 
   /**
@@ -173,24 +161,23 @@ export class Cohort {
     handOver?: (awards: TotaledRow[], breakdowns: Breakdowns) => void,
   ): Breakdowns | undefined {
     if (this.result) return this.result.breakdowns;
-    if (this.hasUnread || this.held > 0) return;
+    if (!this.lists?.every(({ isRead }) => isRead)) return;
     const { performance_district, programs = [] } = this.filters.applied;
     const scope = {
+      fiscalYear: this.fiscalYear,
       leavesOutPeople: performance_district !== undefined,
       programs: new Set(programs.flatMap(({ code, kind }) => (kind === 'program' ? [code] : []))),
     };
     const breakdowns = summarize(this.rows.values(), scope);
-    if (breakdowns.unreadable.length > breakdowns.awardsTotaled)
+    // Not those totaled: of one year that can be a few of many readable ones.
+    const inScope = this.rows.size - breakdowns.leftOutCount;
+    if (breakdowns.unreadable.length > inScope / 2)
       throw formatChanged(
-        `NSF's money field could not be read for ${breakdowns.unreadable.length} of ${breakdowns.unreadable.length + breakdowns.awardsTotaled} awards.`,
+        `NSF's money field could not be read for ${breakdowns.unreadable.length} of ${inScope} awards.`,
       );
     this.result = { awardsRead: this.rows.size, breakdowns };
     handOver?.(totaledRows(this.rows.values(), scope), breakdowns);
     this.rows.clear();
     return breakdowns;
-  }
-
-  private addUnread(...ranges: PageRange[]): void {
-    this.unread = [...this.unread, ...ranges].sort((a, b) => a.start - b.start);
   }
 }

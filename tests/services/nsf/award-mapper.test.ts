@@ -12,7 +12,16 @@ import {
   toDetail,
   toSummary,
 } from '@/services/nsf/award-mapper.js';
-import { type RawAward, rawAward, rawFellow, rawHistorical } from '../../helpers/award-rows.js';
+import {
+  cutReport,
+  type RawAward,
+  REPORT_FOOTER,
+  REPORT_GALLERY,
+  rawAward,
+  rawFellow,
+  rawHistorical,
+  rawReport,
+} from '../../helpers/award-rows.js';
 import { countSteps } from '../../helpers/count-steps.js';
 import { rawPublication } from '../../helpers/publication-rows.js';
 
@@ -82,6 +91,35 @@ describe('readAwardRow', () => {
 
   it('keeps the award date of an award NSF made on the day of that load', () => {
     expect(summary(rawAward({ date: '04/13/2004' })).award_date).toBe('2004-04-13');
+  });
+
+  it('reads the first day of 1900, which NSF writes for a date it lacks, as no date', () => {
+    const { row, unreadableFields } = read(
+      rawAward({
+        date: '01/01/1900',
+        expDate: '01/01/1900',
+        latestAmendmentDate: '01/01/1900',
+        startDate: '01/01/1900',
+      }),
+    );
+    expect(unreadableFields).toEqual([]);
+    for (const record of [toDetail(row, []), toSummary(row)]) {
+      const dates = Object.entries(record).filter(([field]) => field.endsWith('_date'));
+      expect(dates.length).toBeGreaterThan(2);
+      expect(dates.filter(([, value]) => value !== undefined)).toEqual([]);
+    }
+  });
+
+  it('has no date from before NSF began in 1950', () => {
+    const { row, unreadableFields } = read(
+      rawAward({ date: '01/01/1950', expDate: '06/30/1900', startDate: '12/31/1949' }),
+    );
+    expect(unreadableFields).toEqual([]);
+    expect(toSummary(row)).toMatchObject({
+      award_date: '1950-01-01',
+      expiration_date: undefined,
+      start_date: undefined,
+    });
   });
 
   it.each(['id', 'activeAwd'])('refuses a row without %s', (field) => {
@@ -170,6 +208,7 @@ describe('a full record', () => {
         name: 'Northfield State University',
         parent_uei: 'ABCDEFGHJKL2',
         state: 'WA',
+        country: 'United States',
         uei: 'ABCDEFGHJKL1',
       },
       co_pis: ['Rowan Achterberg'],
@@ -193,6 +232,7 @@ describe('a full record', () => {
         congressional_district: 'WA07',
         name: 'Northfield State University',
         state: 'WA',
+        country: 'United States',
       },
       pi: 'Avery Q Lindqvist',
       program_element_codes: ['165000'],
@@ -316,6 +356,67 @@ describe('a full record', () => {
       rawAward({ newField: 'marker', perfAddress: 'marker', piEmail: 'marker' }),
     );
     expect(JSON.stringify([row, toSummary(row), toDetail(row, [])])).not.toContain('marker');
+  });
+});
+
+describe('an outcomes report that NSF cut', () => {
+  const reefs = (length: number) => `<p>${'Reefs recover. '.repeat(length / 15)}</p>`;
+  const WORD = `<!--[if gte mso 9]><xml>${'<w:LsdException Locked="false" /> '.repeat(200)}</xml><![endif]-->`;
+  const FIELD = 'project_outcomes_cut_by_nsf';
+
+  it('says so and keeps the text that is left', () => {
+    const record = detail(rawAward({ projectOutComesReport: cutReport(rawReport(reefs(6_000))) }));
+    expect(record).toMatchObject({ [FIELD]: true, has_project_outcomes: true });
+    expect(record.project_outcomes).toMatch(/^Reefs recover\. .*\.\.\.$/);
+    expect(AwardDetailSchema.safeParse(record).success).toBe(true);
+  });
+
+  it('says so with no text left', () => {
+    const record = detail(
+      rawAward({ projectOutComesReport: cutReport(rawReport(`${WORD}${reefs(600)}`)) }),
+    );
+    expect(record).toMatchObject({ [FIELD]: true, has_project_outcomes: false });
+    expect(record.project_outcomes).toBeUndefined();
+  });
+
+  it('has lost text when the cut falls before the date in the footer is complete', () => {
+    /** A report cut right after `shown`, a part of the footer. */
+    const cutAfter = (shown: string) => {
+      const footer = REPORT_FOOTER.indexOf(shown) + shown.length;
+      return cutReport(`${'a'.repeat(4_000 - footer)}${REPORT_FOOTER}`);
+    };
+    const isCut = (html: string) => detail(rawAward({ projectOutComesReport: html }))[FIELD];
+    expect(isCut(cutAfter('Last Modified: 05/12/201'))).toBe(true);
+    expect(isCut(cutAfter('Last Modified: 05/12/2014'))).toBeUndefined();
+    expect(isCut(cutReport(rawReport(reefs(3_000), REPORT_GALLERY.repeat(9))))).toBeUndefined();
+  });
+
+  it.each([
+    ['is whole and long', rawReport(reefs(9_000))],
+    ['is whole and trails off', rawReport(`${reefs(6_000)}<p>And so on...</p>`)],
+    ['is short and trails off without a footer', '<p>Reefs recover, and so on...'],
+    ['is one character short of the length', `${'a'.repeat(3_996)}...`],
+    ['is long without a footer and ends in a word', reefs(6_000)],
+    ['is missing', undefined],
+    ['is blank', ' '],
+  ])('is not one that %s', (_case, projectOutComesReport) => {
+    const record = JSON.parse(JSON.stringify(detail(rawAward({ projectOutComesReport }))));
+    expect(record).not.toHaveProperty(FIELD);
+  });
+
+  it('is at least 4,000 characters as NSF sent it, entities and spaces included', () => {
+    for (const html of [
+      `${'a'.repeat(3_997)}...`,
+      `${'&amp;'.repeat(800)}...`,
+      `${' '.repeat(20)}${'a'.repeat(3_980)}...\n`,
+    ])
+      expect(detail(rawAward({ projectOutComesReport: html }))[FIELD]).toBe(true);
+  });
+
+  it('is not spoken of unless the report was asked for', () => {
+    const { row } = read(rawAward({ projectOutComesReport: cutReport(rawReport(reefs(6_000))) }));
+    for (const record of [toDetail(row, ['publications']), toSummary(row)])
+      expect(JSON.parse(JSON.stringify(record))).not.toHaveProperty(FIELD);
   });
 });
 
@@ -468,6 +569,72 @@ describe('investigators', () => {
     expect(people({ coPDPI: ['Jordan Null jnull@example.edu'] }).co_pis).toEqual(['Jordan Null']);
   });
 
+  it.each([
+    'Rowan Achterberg (206) 555-0100',
+    'Rowan Achterberg 206-555-0100 FAX',
+    'Rowan Achterberg 2065550100 til 1/89  2065550100 after',
+    'Rowan Achterberg 206 555-0100 rachterberg@example.edu',
+    'Rowan Achterberg                    FAX: 206/555-0100     Tel. ext. 0100',
+    'Rowan Achterberg ext. 0100, fax: 206-555-0100',
+    'Rowan Achterberg Fax Number: (206) 555-0100',
+    'Rowan Achterberg FAX # (206)555-0100',
+    'Rowan Achterberg fax',
+    'Rowan Achterberg Bitnet: rachterberg@example.edu',
+    'Rowan Achterberg OMNET:  r.achterberg',
+    'Rowan Achterberg r.achterberg (omnet)',
+    'Rowan Achterberg R.Achterberg (OMNET)',
+    'Rowan Achterberg OMNET/R.Achterberg',
+    'Rowan Achterberg c/o R.Achterberg OMNET',
+    'Rowan Achterberg R.ACHTERBERG/OMNET',
+    'Rowan Achterberg rachterberg.example.edu',
+    'Rowan Achterberg rachterberg\u00A6example.edu',
+    'Rowan Achterberg rachterberg vax.example.edu phone number: 206 555-0100',
+    'Rowan Achterberg Phone (206) 555-0100 ext 55 rachterberg@example.edu',
+  ])('ends a name where NSF put another contact detail after it: %s', (entry) => {
+    expect(people({ coPDPI: [entry] }).co_pis).toEqual(['Rowan Achterberg']);
+  });
+
+  it('does not list the investigator again for a contact detail after the name', () => {
+    expect(
+      people({
+        coPDPI: [],
+        pdPIName: 'Avery Q Lindqvist',
+        pi: ['Avery Q Lindqvist (206) 555-0100'],
+      }),
+    ).toEqual({ co_pis: [], former_investigators: [], pi: 'Avery Q Lindqvist' });
+  });
+
+  it('sees that an investigator left when a contact detail follows the mark', () => {
+    expect(people({ coPDPI: ['Rowan Achterberg (Former) (206) 555-0100'] })).toMatchObject({
+      co_pis: [],
+      former_investigators: ['Rowan Achterberg'],
+    });
+  });
+
+  it.each([
+    'D. James Achterberg',
+    'O.J Achterberg',
+    'J.Paul Achterberg',
+    'Rowan E St.Clair',
+    'Rowan Fax',
+    'Phone Rowan Achterberg',
+    'ROWAN TEL-ACHTERBERG',
+    'Rowan St.clair',
+    'Rowan A Fax',
+    'Rowan A.Achterberg',
+    'Rowan Smith/Achterberg',
+    'Rowan Achterberg 3rd',
+    'Rowan van der Achterberg III',
+  ])('keeps a whole name: %s', (name) => {
+    expect(people({ coPDPI: [`${name} rachterberg@example.edu`] }).co_pis).toEqual([name]);
+  });
+
+  it('keeps a last name in lower case before an address with a dot', () => {
+    expect(people({ coPDPI: ['rowan achterberg rowan.achterberg@example.edu'] }).co_pis).toEqual([
+      'rowan achterberg',
+    ]);
+  });
+
   it('lists former investigators apart, without the suffix', () => {
     expect(
       people({
@@ -539,7 +706,12 @@ describe('an awardee', () => {
     const { awardee, performance_site } = detail(raw);
     return { awardee, site: performance_site };
   };
-  const PERSON = { kind: 'person', name: 'Marisol Vantongeren', state: 'VT' };
+  const PERSON = {
+    country: 'United States',
+    kind: 'person',
+    name: 'Marisol Vantongeren',
+    state: 'VT',
+  };
 
   it.each([
     ['their name in reverse', 'Vantongeren, Marisol'],
@@ -553,7 +725,7 @@ describe('an awardee', () => {
     expect(holder(rawFellow({ perfLocation }))).toEqual({ awardee: PERSON, site: undefined });
   });
 
-  it('who is a fellow keeps the name and state of a host institution, never its city or district', () => {
+  it('who is a fellow keeps the name, state, and country of a host institution, never its city or district', () => {
     expect(
       holder(
         rawFellow({
@@ -563,8 +735,72 @@ describe('an awardee', () => {
           perfStateCode: 'MA',
         }),
       ),
-    ).toEqual({ awardee: PERSON, site: { name: 'Riverbend Institute', state: 'MA' } });
+    ).toEqual({
+      awardee: PERSON,
+      site: { country: 'United States', name: 'Riverbend Institute', state: 'MA' },
+    });
   });
+
+  // NSF gives the name with its initial joined to it in one field, and apart from it in another.
+  const JANE = {
+    awardeeName: 'Vantongeren MarisolJ',
+    pdPIName: 'Marisol J Vantongeren',
+    pi: ['Marisol J Vantongeren null'],
+  };
+  it.each<[string, perfLocation: string, RawAward]>([
+    ['without a middle initial', 'Marisol Vantongeren', JANE],
+    ['without a middle initial, in reverse', 'Vantongeren, Marisol', JANE],
+    ['with a middle initial', 'Marisol J. Vantongeren', {}],
+    ['with the middle name in full', 'Marisol Jane Vantongeren', JANE],
+    ['with the middle name in full, in reverse', 'Vantongeren, Marisol Jane', JANE],
+    ['with a middle name no other field has', 'Marisol Jane Vantongeren', {}],
+    ['with an initial for the first name', 'M. Vantongeren', JANE],
+    ['as only the surname', 'VANTONGEREN', JANE],
+    [
+      'with the first name of the investigator, not of the awardee',
+      'Robin Vantongeren',
+      { pdPIName: 'Robin Vantongeren', pi: ['Robin Vantongeren null'] },
+    ],
+    [
+      'as it is in pi[] alone',
+      'Marisol Vantongeren',
+      { ...JANE, awardeeName: 'Individual Award', pdPIName: '' },
+    ],
+    [
+      'with half of a double surname',
+      'Marisol Vantongeren',
+      { awardeeName: 'Marisol Vantongeren-Ruiz', pdPIName: '', pi: [] },
+    ],
+    ["as NSF's other name for a person", 'Individual Award', { awardeeName: 'Travel Award' }],
+  ])(
+    'who is a fellow has no site when NSF gives their name %s: %s',
+    (_case, perfLocation, names) => {
+      const { performance_site } = detail(
+        rawFellow({ perfCity: 'LITTLE HOLLOW', perfLocation, ...names }),
+      );
+      expect(performance_site).toBeUndefined();
+    },
+  );
+
+  it.each<[perfLocation: string, name: string]>([
+    ['Vantongeren Museum', 'Marisol Vantongeren'],
+    ['Marisol Vantongeren Institut', 'Marisol Vantongeren'],
+    ['UC Davis', 'Avery C Davis'],
+    ['CSIRO', 'Avery C Lindqvist'],
+    ['Washington University in St. Louis', 'Louis Washington'],
+    ['University of Washington', 'Avery Washington'],
+    ['Howard Hughes Medical Institute', 'Avery Howard'],
+    ['Field Station', 'Avery S Field'],
+  ])(
+    'who is a fellow keeps the host %s, whatever it shares with the name %s',
+    (perfLocation, name) => {
+      const names = { awardeeName: name, pdPIName: name, pi: [`${name} null`] };
+      const piLastName = name.split(' ').at(-1);
+      expect(
+        detail(rawFellow({ perfLocation, ...names, piLastName })).performance_site,
+      ).toMatchObject({ name: perfLocation, state: 'VT' });
+    },
+  );
 
   it('who is a fellow is a person although the surname is not in the awardee name', () => {
     const { awardee } = holder(
@@ -574,7 +810,7 @@ describe('an awardee', () => {
         piLastName: 'Vantongeren',
       }),
     );
-    expect(awardee).toEqual({ kind: 'person', name: 'Marisol V.', state: 'VT' });
+    expect(awardee).toEqual({ ...PERSON, name: 'Marisol V.' });
   });
 
   it.each([
@@ -587,6 +823,10 @@ describe('an awardee', () => {
       { awardeeName: 'Ana De La Cruz', piLastName: 'De La Cruz' },
     ],
     ['the surname with an accent in its name', { awardeeName: 'Ana Munoz', piLastName: 'Muñoz' }],
+    [
+      'a surname that starts like a word for a firm',
+      { awardeeName: 'Avery Q Incandela', piLastName: 'Incandela' },
+    ],
   ])('without a UEI is a person with %s, so the city is withheld', (_case, overrides) => {
     const { awardee, site } = holder(rawAward({ ueiNumber: '', ...overrides }));
     expect(awardee).toMatchObject({ kind: 'person', state: 'WA' });
@@ -599,6 +839,9 @@ describe('an awardee', () => {
     ['a small company', 'Tidepool Instruments LLC', 'Lindqvist'],
     ['a company whose name only starts with the surname', 'Lindqvistson Marine LLC', 'Lindqvist'],
     ['named for travel', 'Courtesy Travel Service', 'Lindqvist'],
+    ['a firm named for its investigator', 'Lindqvist Consultants, Inc.', 'Lindqvist'],
+    ['a corporation named for its investigator', 'AB Lindqvist Corp.', 'Lindqvist'],
+    ['a university with the name of its investigator', 'Lindqvist University', 'Lindqvist'],
   ])('without a UEI is an organization when it is %s', (_case, awardeeName, piLastName) => {
     const raw = rawAward({ awardeeName, piLastName, ueiNumber: '' });
     // NSF often has no address for an organization in awards from before about 2000.
@@ -617,12 +860,72 @@ describe('an awardee', () => {
   });
 });
 
+it.each([
+  ['AQ', 'AS'],
+  ['CQ', 'MP'],
+  ['GQ', 'GU'],
+  ['RQ', 'PR'],
+  ['VQ', 'VI'],
+  ['gq', 'GU'],
+  ['GU', 'GU'],
+])('a territory that NSF files under %s is %s, as a state and in a district', (filed, postal) => {
+  const { awardee, performance_site } = detail(
+    rawAward({
+      awardeeStateCode: filed,
+      perfDistrictCode: `${filed}00`,
+      perfStateCode: filed,
+    }),
+  );
+  expect(awardee.state).toBe(postal);
+  expect(performance_site).toMatchObject({ congressional_district: `${postal}00`, state: postal });
+});
+
+describe('the country', () => {
+  const countries = (raw: RawAward) => {
+    const { awardee, performance_site } = detail(raw);
+    return [awardee.country, performance_site?.country];
+  };
+
+  it('is a name, of the awardee and of the site apart', () => {
+    const abroad = { awardeeCountryCode: 'UK', perfCountryCode: 'GE' };
+    expect(countries(rawAward(abroad))).toEqual(['United Kingdom', 'Germany']);
+    expect(countries(rawAward({ awardeeCountryCode: 'uk', perfCountryCode: 'us' }))).toEqual([
+      'United Kingdom',
+      'United States',
+    ]);
+    expect(summary(rawAward(abroad)).awardee.country).toBe('United Kingdom');
+  });
+
+  // NSF has one award with each of the first two, and what they stand for is not known.
+  it.each([['XU'], ['UR'], [''], [null], [undefined]])('is absent for %j', (code) => {
+    const raw = rawAward({ awardeeCountryCode: code, perfCountryCode: code });
+    expect(countries(raw)).toEqual([undefined, undefined]);
+  });
+
+  it('of the site of a fellow is given only with a host institution', () => {
+    const abroad = { awardeeCountryCode: 'US', perfCountryCode: 'SW' };
+    expect(countries(rawFellow(abroad))).toEqual(['United States', undefined]);
+    expect(detail(rawFellow({ ...abroad, perfLocation: 'Riverbend Institute' }))).toMatchObject({
+      awardee: { country: 'United States', kind: 'person', state: 'VT' },
+      performance_site: { country: 'Sweden', name: 'Riverbend Institute', state: 'VT' },
+    });
+  });
+});
+
+it('other text in a state field stays, whatever it starts with', () => {
+  const { awardee, performance_site } = detail(
+    rawAward({ awardeeStateCode: 'Aquitaine', perfDistrictCode: '', perfStateCode: 'AQUITAINE' }),
+  );
+  expect([awardee.state, performance_site?.state]).toEqual(['AQUITAINE', 'AQUITAINE']);
+});
+
 describe('a performance site', () => {
   const site = (overrides: RawAward) => detail(rawAward(overrides)).performance_site;
 
   it('has no district when NSF gives only the state', () => {
     expect(site({ perfDistrictCode: 'WA' })).toEqual({
       city: 'NORTHFIELD',
+      country: 'United States',
       name: 'Northfield State University',
       state: 'WA',
     });
@@ -633,9 +936,8 @@ describe('a performance site', () => {
   });
 
   it('can be a name alone', () => {
-    expect(site({ perfCity: '', perfDistrictCode: '', perfStateCode: '' })).toEqual({
-      name: 'Northfield State University',
-    });
+    const blank = { perfCity: '', perfCountryCode: '', perfDistrictCode: '', perfStateCode: '' };
+    expect(site(blank)).toEqual({ name: 'Northfield State University' });
   });
 });
 
@@ -787,6 +1089,181 @@ describe('a publication', () => {
       expect(publication({ srceUri })?.url).toBeUndefined();
     },
   );
+});
+
+describe('text that arrives as HTML', () => {
+  it.each([
+    'p < 0.05 and x<y',
+    'Texas A&M and AT&T',
+    'R&D; done',
+    'the <RHO> Ophiuchi cluster at 0.2<z<1.2',
+    'Decays of $B^+ \\to K^{*0}$ below $x_{i}<y$',
+  ])('and only looks like it is unchanged in every field: %s', (value) => {
+    const record = detail(
+      rawAward({
+        abstractText: value,
+        jrnl: [rawPublication({ artTitl: value, auth: value, jrnlTitl: value })],
+        title: value,
+      }),
+    );
+    expect(record).toMatchObject({
+      abstract: value,
+      publications: [{ authors: value, journal: value, title: value }],
+      title: value,
+    });
+  });
+
+  it('is plain in a title, a list of authors, and a journal', () => {
+    expect(
+      publication({
+        artTitl: 'Losses in C <sub>3</sub> &lt;i&gt;Pinus edulis&lt;/i&gt; stands (U&amp;#8211;Th)',
+        auth: 'O&apos;Hollow AQ<sup>&</sup>, Achterberg R<sup>&</sup>',
+        jrnlTitl: 'Estuaries &amp; Coasts',
+      }),
+    ).toMatchObject({
+      authors: "O'Hollow AQ&, Achterberg R&",
+      journal: 'Estuaries & Coasts',
+      title: 'Losses in C3 Pinus edulis stands (U–Th)',
+    });
+  });
+
+  it('is decoded in every other field of a publication, before a DOI is read', () => {
+    expect(
+      publication({
+        artPageNum: 'S1&#8211;S9',
+        dgtlObjId: '10.1016/S0079-6603&#40;08&#41;00005-6',
+        endPageNum: '',
+        jrnlVol: '12 &amp; 13',
+        jrnlYr: '2008&#47;09',
+        srceUri: 'https://journals.example.com/reefs?volume=12&amp;page=221',
+      }),
+    ).toMatchObject({
+      doi: '10.1016/s0079-6603(08)00005-6',
+      pages: 'S1–S9',
+      url: 'https://journals.example.com/reefs?volume=12&page=221',
+      volume: '12 & 13',
+      year: '2008/09',
+    });
+  });
+
+  it('is decoded in the title and abstract of an award, whose tags stay', () => {
+    const raw = rawAward({
+      abstractText: 'High &#948;18O values.\r\n<br><BR/>\r\nEf&amp;#64257;cient <i>reefs</i>.',
+      title: 'Reefs &amp; <i>tides</i>',
+    });
+    expect(detail(raw)).toMatchObject({
+      abstract: 'High δ18O values.\r\n\n\n\r\nEfﬁcient <i>reefs</i>.',
+      title: 'Reefs & <i>tides</i>',
+    });
+    expect(summary(raw).abstract_snippet).toBe('High δ18O values. Efﬁcient <i>reefs</i>.');
+  });
+
+  it.each([
+    ['an entity', 'alindqvist&#64;example.edu'],
+    ['a named entity', 'alindqvist&commat;example&period;edu'],
+    ['an entity escaped once more', 'alindqvist&amp;#64;example.edu'],
+    ['a tag inside', 'alind<i>qvist</i>@example.edu'],
+    ['tags around the sign', 'alindqvist <b>@</b> example.edu'],
+    ['an entity inside a tag', 'alindqvist<b>&#64;</b>example.edu'],
+    ['an escaped tag', 'alindqvist&lt;b&gt;@&lt;/b&gt;example.edu'],
+    ['a phone number with entities', '206&#45;555&#45;0100'],
+    ['a phone number with tags', '206-<b>555</b>-0100'],
+  ])('hides no contact detail in any field: %s', (_case, contact) => {
+    const raw = rawAward({
+      abstractText: `Write to ${contact} about corals.`,
+      jrnl: [
+        rawPublication({
+          artPageNum: contact,
+          artTitl: contact,
+          auth: contact,
+          dgtlObjId: contact,
+          endPageNum: '',
+          jrnlTitl: contact,
+          jrnlVol: contact,
+          jrnlYr: contact,
+          srceUri: `https://example.edu/reefs?to=${contact}`,
+        }),
+      ],
+      projectOutComesReport: `<p>Write to ${contact}.</p>`,
+      title: `Reefs, ${contact}`,
+    });
+    const record = detail(raw);
+    const cited = record.publications?.[0];
+    for (const shown of [
+      record.title,
+      record.abstract,
+      record.project_outcomes?.replaceAll('\\', ''),
+      summary(raw).abstract_snippet,
+      cited?.authors,
+      cited?.journal,
+      cited?.other_identifier,
+      cited?.pages,
+      cited?.title,
+      cited?.volume,
+      cited?.year,
+    ])
+      expect(shown).toMatch(/\[(?:email|phone) withheld\]/);
+    expect(cited?.url).toBeUndefined();
+    expect(JSON.stringify([record, summary(raw)])).not.toMatch(/alind|example\.edu|0100/);
+  });
+
+  it('hides no address in an entity that a tag divides, once the tag is gone', () => {
+    const contact = 'alindqvist&<i>#64;</i>example.edu';
+    expect(publication({ artTitl: contact, auth: contact, jrnlTitl: contact })).toMatchObject({
+      authors: '[email withheld]',
+      journal: '[email withheld]',
+      title: '[email withheld]',
+    });
+  });
+
+  it('hides no address after the name of an investigator', () => {
+    const record = detail(
+      rawAward({
+        coPDPI: ['Rowan Achterberg rachterberg&#64;example.edu'],
+        pi: ['Avery Q Lindqvist alindqvist&amp;#64;example.edu'],
+      }),
+    );
+    expect(record).toMatchObject({ co_pis: ['Rowan Achterberg'], pi: 'Avery Q Lindqvist' });
+  });
+
+  it('means the same person, placeholder, and former investigator as the characters it names', () => {
+    const written = (text: string) =>
+      text.replace(/[^\w\s]/gu, (character) => `&#${character.codePointAt(0)};`);
+    const names = {
+      awardeeAddress: '12 HOLLOW LANE',
+      awardeeName: "Ana Muñoz-O'Brien",
+      coPDPI: ['Noor Vasquez-Hale (Former) null', 'Name Not Available'],
+      pdPIName: "Ana Muñoz-O'Brien",
+      perfLocation: "Muñoz-O'Brien, Ana",
+      pi: ["Ana Muñoz-O'Brien null"],
+      piLastName: "Muñoz-O'Brien",
+      transType: 'Standard Grant',
+      ueiNumber: '',
+    };
+    const plain = detail(rawAward(names));
+    expect(plain).toMatchObject({
+      awardee: { kind: 'person' },
+      co_pis: [],
+      former_investigators: ['Noor Vasquez-Hale'],
+      pi: "Ana Muñoz-O'Brien",
+    });
+    expect(plain.performance_site).toBeUndefined();
+    const asEntities = Object.fromEntries(
+      Object.entries(names).map(([field, value]) => [
+        field,
+        typeof value === 'string' ? written(value) : value.map(written),
+      ]),
+    );
+    expect(detail(rawAward(asEntities))).toEqual(plain);
+  });
+
+  it('is blank when it holds only a space that does not break', () => {
+    const record = detail(
+      rawAward({ abstractText: '&nbsp;', jrnl: [rawPublication({ artTitl: '<i></i>&nbsp;' })] }),
+    );
+    expect(record.abstract).toBeUndefined();
+    expect(record.publications?.[0]?.title).toBeUndefined();
+  });
 });
 
 describe('a summary', () => {

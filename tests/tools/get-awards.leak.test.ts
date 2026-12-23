@@ -59,8 +59,14 @@ const CONTACT_FIELDS = {
 
 /** Free text and lists of people that hold a contact detail among other words. */
 const CONTACTS_IN_TEXT = {
-  abstractText: 'Contact zyxAbstract@example.edu or 206-555-0121 about corals.',
-  coPDPI: ['Rowan Achterberg zyxCoPi@example.edu', 'Sasha Oyelaran (Former) zyxFormer@example.edu'],
+  abstractText:
+    'Contact zyxAbstract@example.edu or 206-555-0121 about corals, zyxAbstractEntity&#64;example.edu, zyxAbstractTwice&amp;#64;example.edu, or zyxAbs<i>tractTag</i>@example.edu.',
+  coPDPI: [
+    'Rowan Achterberg zyxCoPi@example.edu',
+    'Sasha Oyelaran (Former) zyxFormer@example.edu',
+    'Imre Castellane (206) 555-0129   zyxMailbox/OMNET',
+    'Imre Castellane zyxCoPiEntity&#64;example.edu',
+  ],
   jrnl: [
     rawPublication({
       artTitl: 'Reefs (zyxPubTitle@example.edu)',
@@ -70,11 +76,24 @@ const CONTACTS_IN_TEXT = {
       jrnlTitl: 'Reef Letters +1 206 555 0123',
       srceUri: 'https://example.edu/reefs?author=zyxPubUrl%40example.edu',
     }),
+    rawPublication({
+      artPageNum: 'zyxPagesEntity&#64;example.edu',
+      artTitl:
+        'Tides (zyxTitleEntity&#64;example.edu, zyxTitleTwice&amp;#64;example.edu, zyxTit<i>leTag</i>@example.edu, zyxTitleSign <b>@</b> example.edu)',
+      auth: 'Lindqvist, Avery; zyxAuthorEntity&commat;example.edu; zyxAut<sup>horTag</sup>@example.edu; 206&#45;555&#45;0128',
+      dgtlObjId: 'zyxIdentifierEntity&#64;example.edu',
+      endPageNum: '',
+      jrnlTitl: 'Tide Letters zyxJournalEntity&#64;example.edu zyxJour<i>nalTag</i>@example.edu',
+      jrnlVol: 'zyxVolumeEntity&#64;example.edu',
+      jrnlYr: 'zyxYearEntity&#64;example.edu',
+      srceUri: 'https://example.edu/reefs?author=zyxUrlEntity&#64;example.edu',
+    }),
   ],
   pi: ['Avery Q Lindqvist zyxPi@example.edu'],
   projectOutComesReport:
-    '<p>Write to zyxOut<b>comes@exam</b>ple.edu or 206.555.0124.</p><p><a href="mailto:zyxMailto@example.edu">Avery</a> <a href="tel:2065550125">Office</a> <a href="https://example.edu/?m=zyxLink@example.edu">Lab</a></p><img src="/zyxImage@example.edu.jpg" alt="zyxAlt@example.edu"><!-- zyxComment -->',
-  title: 'Coral reefs, zyxTitle@example.edu, 206 555 0126',
+    '<p>Write to zyxOut<b>comes@exam</b>ple.edu or 206.555.0124.</p><p><a href="mailto:zyxMailto@example.edu">Avery</a> <a href="tel:2065550125">Office</a> <a href="https://example.edu/?m=zyxLink@example.edu">Lab</a></p><img src="/zyxImage@example.edu.jpg" alt="zyxAlt@example.edu"><!-- zyxComment --><p>Or zyxReportEntity&#64;example.edu, zyxReportTwice&amp;#64;example.edu.</p>',
+  title:
+    'Coral reefs, zyxTitle@example.edu, 206 555 0126, zyxAwardEntity&#64;example.edu, zyxAwardTwice&amp;#64;example.edu, zyxAw<i>ardTag</i>@example.edu',
 };
 
 /** Fields NSF could add, and the copy of the publications that the server ignores. */
@@ -138,7 +157,7 @@ describe('contact details', () => {
   it('of an award to a university never leave the server', async () => {
     const raw = row(rawAward);
     const markers = markersOf([CONTACT_FIELDS, CONTACTS_IN_TEXT, UNMAPPED_FIELDS]);
-    expect(markers).toHaveLength(36);
+    expect(markers).toHaveLength(61);
     const { everything, isError, text } = await everythingFrom(() =>
       Response.json(awardsBody([raw])),
     );
@@ -148,6 +167,9 @@ describe('contact details', () => {
       'about corals',
       'Reefs (',
       'Reef Letters',
+      'Tides (',
+      'Tide Letters',
+      'Imre Castellane',
       'Rowan Achterberg',
       'Sasha Oyelaran',
       'Write to',
@@ -163,6 +185,7 @@ describe('contact details', () => {
       awardeeCity: 'zyxHomeCity',
       awardeeDistrict: '00',
       perfCity: 'zyxPerfCity',
+      perfCountryCode: 'SW',
       perfDistrict: '00',
     };
     const raw = row(rawFellow, { ...home, perfDistrictCode: 'VT00' });
@@ -170,8 +193,28 @@ describe('contact details', () => {
       Response.json(awardsBody([raw])),
     );
     expect(isError).toBe(false);
-    expect(text).toContain('Marisol Vantongeren (person, VT)');
-    expectNone(everything, [...markersOf(raw), 'VT00']);
+    expect(text).toContain('Marisol Vantongeren (person, VT, United States)');
+    expectNone(everything, [...markersOf(raw), 'VT00', 'Sweden']);
+  });
+
+  it('of a fellow whose site is their name without its initial leave no site', async () => {
+    const raw = row(rawFellow, {
+      awardeeAddress: '',
+      awardeeCity: 'zyxHomeCity',
+      awardeeName: 'Vantongeren MarisolJ',
+      pdPIName: 'Marisol J Vantongeren',
+      perfCity: 'zyxPerfCity',
+      perfCountryCode: 'SW',
+      perfDistrictCode: 'NH01',
+      perfStateCode: 'NH',
+    });
+    const { everything, isError, text } = await everythingFrom(() =>
+      Response.json(awardsBody([raw])),
+    );
+    expect(isError).toBe(false);
+    expect(text).toContain('Vantongeren MarisolJ (person, VT, United States)');
+    expect(everything).not.toMatch(/\bNH\b|Performance site|"performance_site":\{/);
+    expectNone(everything, [...markersOf(raw), 'NH01', 'Sweden', 'Vantongeren, Marisol']);
   });
 
   it('in a field of the wrong type are not logged', async () => {

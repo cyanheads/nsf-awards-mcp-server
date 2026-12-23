@@ -6,36 +6,42 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
-import { blankAsUnset } from '@/services/nsf/award-filters.js';
-import { AWARD_SECTIONS, AwardDetailSchema, toDetail } from '@/services/nsf/award-mapper.js';
+import { loneAsList } from '@/services/nsf/award-filters.js';
+import {
+  AWARD_SECTIONS,
+  AwardDetailSchema,
+  type AwardRow,
+  toDetail,
+} from '@/services/nsf/award-mapper.js';
+import { type AwardNumberReading, readAwardNumbers } from '@/services/nsf/award-numbers.js';
 import { getNsfServices } from '@/services/nsf/nsf-services.js';
-import { renderDetail, renderNotice, unreadableMoneyNotice } from '../render-award.js';
+import { ORGANIZATION_ABBREVIATIONS } from '@/services/nsf/organizations.js';
+import {
+  outcomesNotice,
+  renderDetail,
+  renderNotice,
+  unreadableMoneyNotice,
+} from '../render-award.js';
 
 /** Awards one call reads. Records can carry hundreds of publications, which NSF sends slowly. */
 const IDS_PER_CALL = 75;
 
-/** `1420634`, `DMR-1420634`, `NSF 1420634`, an nsf.gov link, and `ASST_NON_1420634_049`. */
-const ID_FORMS = [
-  /^(?:[a-z]{2,5}[- ]?)?(\d{5,7}|\d\d[\da-z]{2}\d{3})$/i,
-  /^ASST_NON_(\d{5,7}|\d\d[\da-z]{2}\d{3})_\d{3,4}$/i,
-  /^(?:https?:\/\/)?(?:www\.)?nsf\.gov\/\S*[?&]AWD_ID=(\d{5,7}|\d\d[\da-z]{2}\d{3})(?!\w)/i,
-];
+/** Entries one call takes. Each can hold several award numbers. */
+const ENTRIES_PER_CALL = 1_000;
 
 export const getAwardsTool = tool('nsf_get_awards', {
   title: 'Get NSF award records',
   description:
-    "Get full NSF award records by award number: abstract, investigators, awardee, performance site, program and reference codes, and obligations by fiscal year. Set include for publications (citations with DOIs and free full-text links) and the project outcomes report; both can be long. obligated_amount is the smaller of NSF's reported figure and the sum of the fiscal-year obligations, because the reported figure often keeps money NSF later took back; reported_obligated is NSF's own number. Numbers that match nothing come back in not_found.",
+    "Get full NSF award records by award number: abstract, investigators, awardee, performance site, program and reference codes, and obligations by fiscal year. Set include for publications (citations with DOIs and free full-text links) and the project outcomes report; both can be long. obligated_amount is the smaller of NSF's reported figure and the sum of the fiscal-year obligations, because the reported figure often keeps money NSF later took back; reported_obligated is NSF's own number. What leads to no award comes back in not_found, and notice names each number that might be another award than the one meant.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     ids: z
-      .array(z.string())
-      .min(1)
-      .max(1_000)
+      .preprocess(loneAsList, z.array(z.string()).min(1).max(ENTRIES_PER_CALL))
       .describe(
-        'Award numbers, such as 1420634. DMR-1420634, NSF 1420634, an nsf.gov award link, and ASST_NON_1420634_049 also work. The first 75 are read; the rest come back in deferred_ids.',
+        'Award numbers as papers print them: 1420634, DMR-1420634, NSF Award No. 1420634, or 09-06392. An nsf.gov or api.nsf.gov award link and ASST_NON_1420634_049 also work. One entry can hold several numbers, such as 1420634, 1454151, each written in full. The first 75 numbers are read; the rest come back in deferred_ids.',
       ),
     include: z
-      .preprocess(blankAsUnset, z.array(z.enum(AWARD_SECTIONS)).default([]))
+      .preprocess(loneAsList, z.array(z.enum(AWARD_SECTIONS)).default([]))
       .describe(
         "Long sections to add. publications can hold hundreds of citations, so check publication_count first; project_outcomes is the grantee's final public report.",
       ),
@@ -48,15 +54,21 @@ export const getAwardsTool = tool('nsf_get_awards', {
       .array(
         z
           .object({
-            id: z.string().describe('Award number, or the text sent when it is not one.'),
+            id: z
+              .string()
+              .describe('Award number, or the whole entry as sent when it could not be read.'),
             reason: z
               .enum(['no_such_award', 'not_an_award_number'])
-              .describe('Whether NSF has no such award, or the text is not an award number.'),
+              .describe('Whether NSF has no such award, or the entry is not an award number.'),
           })
-          .describe('One number.'),
+          .describe('One number or entry.'),
       )
-      .describe('Numbers that led to no award.'),
-    deferred_ids: z.array(z.string()).describe('Numbers not read yet. Send them in another call.'),
+      .describe(
+        'Numbers NSF has no award for, and entries that could not be read as award numbers.',
+      ),
+    deferred_ids: z
+      .array(z.string())
+      .describe('Award numbers not looked up yet. Send them in another call.'),
   }),
   enrichment: {
     notice: z.string().optional().describe('What to know about this result, or to do next.'),
@@ -111,8 +123,9 @@ export const getAwardsTool = tool('nsf_get_awards', {
   async handler({ ids, include }, ctx) {
     const { client } = getNsfServices();
     const call = client.startCall(ctx);
-    const asked = ids.map((id) => ({ id: id.trim(), number: toAwardNumber(id.trim()) }));
-    const numbers = [...new Set(asked.flatMap(({ number }) => number ?? []))];
+    const entries = ids.map((id) => ({ id: id.trim(), readings: readAwardNumbers(id) }));
+    const readings = entries.flatMap((entry) => entry.readings);
+    const numbers = [...new Set(readings.map(({ number }) => number))];
     const wanted = numbers.slice(0, IDS_PER_CALL);
 
     const { rows, total } =
@@ -125,7 +138,7 @@ export const getAwardsTool = tool('nsf_get_awards', {
             },
             call,
           );
-    const malformed = new Set(asked.flatMap(({ id, number }) => (number ? [] : id)));
+    const unreadable = new Set(entries.flatMap((entry) => (entry.readings[0] ? [] : entry.id)));
     const byNumber = new Map(rows.map((row) => [row.id, row]));
     const found = wanted.flatMap((number) => byNumber.get(number) ?? []);
     const missing = wanted.filter((number) => !byNumber.has(number));
@@ -134,11 +147,20 @@ export const getAwardsTool = tool('nsf_get_awards', {
     const unknown = isWholeBatch ? missing : [];
     const deferred = [...(isWholeBatch ? [] : missing), ...numbers.slice(IDS_PER_CALL)];
 
+    const nextIds =
+      deferred.length > ENTRIES_PER_CALL
+        ? `deferred_ids, ${ENTRIES_PER_CALL.toLocaleString('en-US')} at a time,`
+        : 'deferred_ids';
+
     const all: (string | false | undefined)[] = [
       !isWholeBatch
-        ? 'NSF sent only part of this batch; call again with deferred_ids for the rest.'
+        ? `NSF sent only part of this batch; call again with ${nextIds} for the rest.`
         : deferred.length > 0 &&
-          `Read the first ${IDS_PER_CALL} numbers; call again with deferred_ids for the rest.`,
+          `Read the first ${IDS_PER_CALL} numbers; call again with ${nextIds} for the rest.`,
+      doubtfulNotice(readings, byNumber),
+      linkedOnlyNotice(readings),
+      unreadable.size > 0 &&
+        'Some entries are not award numbers. Send each as seven digits, such as 1420634, or with its division, such as DMR-1420634.',
       unknown.length > 0 &&
         'Some numbers match no award. NSF lists only funded awards; search by title or awardee with nsf_search_awards.',
     ];
@@ -146,8 +168,7 @@ export const getAwardsTool = tool('nsf_get_awards', {
     if (awards.length > 0) {
       if (include.includes('publications') && awards.every((a) => a.publication_count === 0))
         all.push('None of these awards lists publications.');
-      if (include.includes('project_outcomes') && awards.every((a) => !a.has_project_outcomes))
-        all.push('None of these awards has an outcomes report yet.');
+      if (include.includes('project_outcomes')) all.push(outcomesNotice(awards));
     }
     all.push(unreadableMoneyNotice(found));
     const notice = all.filter(Boolean).join(' ');
@@ -157,7 +178,7 @@ export const getAwardsTool = tool('nsf_get_awards', {
       awards,
       not_found: [
         ...unknown.map((id) => ({ id, reason: 'no_such_award' as const })),
-        ...Array.from(malformed, (id) => ({ id, reason: 'not_an_award_number' as const })),
+        ...Array.from(unreadable, (id) => ({ id, reason: 'not_an_award_number' as const })),
       ],
       deferred_ids: deferred,
     };
@@ -174,14 +195,31 @@ export const getAwardsTool = tool('nsf_get_awards', {
   },
 });
 
-/**
- * The number in any form NSF or USAspending prints: seven digits, less the leading zeros they often
- * drop, or on some awards from before 1976 a letter or two among them, as in 64E5091.
- */
-function toAwardNumber(value: string): string | undefined {
-  for (const form of ID_FORMS) {
-    const number = form.exec(value)?.[1];
-    if (number) return number.toUpperCase().padStart(7, '0');
-  }
-  return;
+/** Names each award that might not be the one meant, with the text its number was read from. */
+function doubtfulNotice(
+  readings: AwardNumberReading[],
+  rows: ReadonlyMap<string, AwardRow>,
+): string | undefined {
+  const named = readings.flatMap(({ doubtful, letters, number }) => {
+    const row = rows.get(number);
+    if (!doubtful || !row) return [];
+    const division = otherDivision(letters, row);
+    return `${doubtful} read as ${number}${division ? ` (${division})` : ''}`;
+  });
+  if (named.length === 0) return;
+  return `Check that these are the awards you meant: ${[...new Set(named)].join(', ')}.`;
+}
+
+/** Names each award read from a link with other numbers behind it, which could be awards too. */
+function linkedOnlyNotice(readings: AwardNumberReading[]): string | undefined {
+  const linked = readings.flatMap(({ hasOtherNumbers, number }) => (hasOtherNumbers ? number : []));
+  if (linked.length === 0) return;
+  return `Other numbers follow the link to ${[...new Set(linked)].join(', ')}, and only the linked award was read. Send any other award number as its own entry.`;
+}
+
+/** The award's division, when the letters sent with its number are another's. */
+function otherDivision(letters: string[], { dirAbbr, divAbbr }: AwardRow): string | undefined {
+  const offices = letters.filter((group) => ORGANIZATION_ABBREVIATIONS.has(group));
+  const isOther = offices.every((office) => office !== divAbbr && office !== dirAbbr);
+  return offices.length > 0 && isOther ? divAbbr : undefined;
 }

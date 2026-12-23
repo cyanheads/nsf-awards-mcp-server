@@ -22,7 +22,8 @@ import {
   withExtra,
   withRetry,
 } from '@cyanheads/mcp-ts-core/utils';
-import { type AwardRow, readAwardRow } from './award-mapper.js';
+import { type AwardRow, isPerson, readAwardRow } from './award-mapper.js';
+import { postalState } from './reference-data.js';
 
 const BASE_URL = 'https://api.nsf.gov/services';
 const AWARDS_ROUTE = '/v1/awards.json';
@@ -121,20 +122,24 @@ const bucketList = z
   .array(z.object({ docCount: z.number().int().nonnegative(), key: z.string() }))
   .transform((buckets) => buckets.map(({ docCount, key }) => ({ count: docCount, key })));
 
-/** A few awards have their state in lower case, which NSF counts as a state of its own. */
-const stateBucketList = bucketList.transform((buckets) => {
-  const counts = new Map<string, number>();
-  for (const { count, key } of buckets) {
-    const state = key.toUpperCase();
-    counts.set(state, (counts.get(state) ?? 0) + count);
-  }
-  return Array.from(counts, ([key, count]) => ({ count, key }));
-});
+/**
+ * A few awards have their state or country in lower case, and some in a US territory have a second
+ * code as their state. NSF counts each form as a place of its own.
+ */
+const placeBucketList = (placeOf: (code: string) => string) =>
+  bucketList.transform((buckets) => {
+    const counts = new Map<string, number>();
+    for (const { count, key } of buckets) {
+      const place = placeOf(key.toUpperCase());
+      counts.set(place, (counts.get(place) ?? 0) + count);
+    }
+    return Array.from(counts, ([key, count]) => ({ count, key }));
+  });
 
 const refineAnswer = z
   .object({
-    'inst.st_code': stateBucketList,
-    'inst.ctry_code': bucketList,
+    'inst.st_code': placeBucketList(postalState),
+    'inst.ctry_code': placeBucketList((code) => code),
     org_code_dir: bucketList,
     awd_istr_code: bucketList,
     amd_amt: bucketList,
@@ -197,7 +202,7 @@ export class NsfClient {
     maxQueueDepth: 32,
     cooldown: { baseMs: 2_000, maxMs: 30_000 },
   });
-  /** Its own connections, so an analysis never holds up a search. */
+  /** Its own connections, so the pages of an analysis never hold up a search. */
   private readonly cohort = createPacer({
     name: 'nsf-cohort',
     maxConcurrent: 3,
@@ -511,7 +516,10 @@ function readAwardPage(body: unknown, sent: NsfParameter[], ctx: Context): Award
     const read = readAwardRow(value);
     if (!read) throw formatChanged('NSF sent an award without its number or status.');
     if (read.unreadableFields.length > 0)
-      unreadable.push(`${read.row.id}: ${read.unreadableFields.join(', ')}`);
+      // Never which person's, because the filters of a call can place its awards in a district.
+      unreadable.push(
+        `${isPerson(read.row) ? 'to an individual' : read.row.id}: ${read.unreadableFields.join(', ')}`,
+      );
     return read.row;
   });
   if (unreadable.length > 0)

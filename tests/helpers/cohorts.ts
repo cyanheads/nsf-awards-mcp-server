@@ -3,7 +3,8 @@
  * @module tests/helpers/cohorts
  */
 
-import { Cohort, type PageRange } from '@/services/cohort/cohort.js';
+import type { CountedList, PageRange } from '@/services/cohort/award-list.js';
+import { Cohort } from '@/services/cohort/cohort.js';
 import type { AppliedFilters, NormalizedFilters } from '@/services/nsf/award-filters.js';
 import type { AwardRow } from '@/services/nsf/award-mapper.js';
 import type { AwardPage, NsfParameter } from '@/services/nsf/nsf-client.js';
@@ -17,6 +18,7 @@ export function filtersOf(
 ): NormalizedFilters {
   return {
     applied: { status: 'any', ...applied },
+    matchNotices: [],
     noMatchHints: [],
     notices: [],
     parameters: { awards, refine: { parameters: [] } },
@@ -28,10 +30,31 @@ export function cohortOf(
   total: number,
   {
     filters = filtersOf(),
+    fiscalYear,
     tenantId = 'default',
-  }: { filters?: NormalizedFilters; tenantId?: string } = {},
+  }: { filters?: NormalizedFilters; fiscalYear?: number | undefined; tenantId?: string } = {},
 ): Cohort {
-  return new Cohort({ filters, input: {}, tenantId, total });
+  const parts = [{ parameters: filters.parameters.awards, total }];
+  return new Cohort({ filters, fiscalYear, input: {}, parts, tenantId });
+}
+
+/** The query of the list called `name`, by which a stand-in for NSF knows its awards. */
+export const listQuery = (name: string): NsfParameter[] => [{ name: 'list', value: name }];
+
+/** The name of the list at `index`: `a`, `b`, and so on. */
+export const listName = (index: number) => String.fromCharCode(97 + index);
+
+/** The name of the list a query is for. */
+export const nameOf = (parameters: NsfParameter[]) =>
+  parameters.find(({ name }) => name === 'list')?.value ?? '';
+
+/** A cohort of several lists named by {@link listName}, with these many awards. */
+export function cohortOfLists(...totals: number[]): Cohort {
+  const parts: CountedList[] = totals.map((total, index) => ({
+    parameters: listQuery(listName(index)),
+    total,
+  }));
+  return new Cohort({ filters: filtersOf(), input: {}, parts, tenantId: 'default' });
 }
 
 /** `count` awards numbered from 2400000 up, alike in all else unless `overrides` says otherwise. */
@@ -42,6 +65,11 @@ export function awardList(count: number, overrides?: (index: number) => RawAward
     const id = String(2_400_000 + index);
     return overrides ? awardRow(rawAward({ id, ...overrides(index) })) : { ...alike, id };
   });
+}
+
+/** `count` awards like those of {@link awardList}, each starting on a day of its own choice. */
+export function awardsStarting(count: number, startOf: (index: number) => string): AwardRow[] {
+  return awardList(count).map((award, index) => ({ ...award, startDate: startOf(index) }));
 }
 
 /** What NSF sends for a range: the awards that are there, and how many it counts in all. */

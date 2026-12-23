@@ -16,6 +16,7 @@ import { describeProgram } from '@/services/nsf/programs.js';
 /** Heading and five lines: number and money, people, awardee, program, dates and counts. */
 function renderCommon(award: Omit<AwardSummary, 'abstract_snippet'>): string[] {
   const { awardee } = award;
+  const about = [awardee.kind, awardee.city, awardee.state, awardee.country];
   return [
     `### ${markdownLink(award.title || award.id, award.award_url)}`,
     joinFields([
@@ -31,10 +32,7 @@ function renderCommon(award: Omit<AwardSummary, 'abstract_snippet'>): string[] {
       field('Former investigators', award.former_investigators.join('; ')),
     ]),
     joinFields([
-      field(
-        'Awardee',
-        `${awardee.name ?? 'not given'} (${[awardee.kind, awardee.city, awardee.state].filter(Boolean).join(', ')})`,
-      ),
+      field('Awardee', `${awardee.name ?? 'not given'} (${about.filter(Boolean).join(', ')})`),
       field('UEI', awardee.uei),
     ]),
     joinFields([
@@ -69,7 +67,10 @@ export function renderDetail(award: AwardDetail): string {
     ...renderCommon(award),
     joinFields([
       field('Parent UEI', award.awardee.parent_uei),
-      field('Performance site', [site?.name, site?.city, site?.state].filter(Boolean).join(', ')),
+      field(
+        'Performance site',
+        [site?.name, site?.city, site?.state, site?.country].filter(Boolean).join(', '),
+      ),
       field('Congressional district', site?.congressional_district),
     ]),
     joinFields([
@@ -101,8 +102,10 @@ export function renderDetail(award: AwardDetail): string {
       `**Publications: ${award.publications.length}**`,
       award.publications.map(renderPublication).join('\n'),
     );
-  if (award.project_outcomes)
-    sections.push('**Project outcomes report**', quote(award.project_outcomes));
+  if (award.project_outcomes_cut_by_nsf)
+    sections.push('**Project outcomes report (cut off by NSF)**');
+  else if (award.project_outcomes) sections.push('**Project outcomes report**');
+  if (award.project_outcomes) sections.push(quote(award.project_outcomes));
   return sections.filter(Boolean).join('\n\n');
 }
 
@@ -135,6 +138,19 @@ export function unreadableMoneyNotice(rows: AwardRow[]): string | undefined {
   const ids = rows.filter(({ money }) => !money).map(({ id }) => id);
   if (ids.length === 0) return;
   return `NSF's money field could not be read for ${ids.join(', ')}; see ${ids.length === 1 ? 'its award page' : 'their award pages'}.`;
+}
+
+/**
+ * What to know about the outcomes reports of one or more awards read with them: which ones NSF cut,
+ * or that there is none. A report cut down to nothing is not a missing one.
+ */
+export function outcomesNotice(awards: AwardDetail[]): string | undefined {
+  const cut = awards.filter((award) => award.project_outcomes_cut_by_nsf).map(({ id }) => id);
+  if (cut.length > 0)
+    return `NSF cut off the outcomes report of ${cut.join(', ')}; its API does not have the rest.`;
+  if (awards.every((award) => !award.has_project_outcomes))
+    return 'None of these awards has an outcomes report yet.';
+  return;
 }
 
 /** A notice in `content[]`. It can hold text from NSF or the caller, so it is escaped. */

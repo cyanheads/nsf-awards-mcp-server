@@ -7,16 +7,26 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { isRecord } from '@cyanheads/mcp-ts-core/utils';
 import { hasContacts, maskContacts } from './contact-details.js';
+import { countryName } from './countries.js';
 import { foldName } from './fold-name.js';
 import { hasContent, htmlToMarkdown } from './html-to-markdown.js';
+import { decodeEntities, plainAbstract, plainTitle } from './plain-text.js';
+import { FELLOWSHIP, postalState } from './reference-data.js';
 
 const SNIPPET_LENGTH = 300;
+/** NSF kept this many characters of an outcomes report until mid-2016, and put `...` after them. */
+const CUT_REPORT_LENGTH = 4_000;
+/** NSF's own line after the text of every whole report. */
+const REPORT_FOOTER = /Last Modified: \d\d\/\d\d\/\d{4}/;
 /** `awdSpAttnCode` of an award NSF ended early. */
 const TERMINATED_CODE = '37';
 /** Text NSF stores where it has no value. */
 const PLACEHOLDERS = new Set(['data not available', 'name not available']);
 /** What NSF calls the awardee when a person holds the award and it gives no name. */
 const UNNAMED_PERSON = /^(?:individual|travel) award$/i;
+/** A word in the name of a firm or an institution, and never in a person's. */
+const ORGANIZATION_WORD =
+  /\b(?:associates|college|company|consultants|corp|corporation|foundation|inc|incorporated|institute|laboratories|laboratory|llc|ltd|society|university)\b/i;
 /** What NSF adds to the name of an investigator who left the award. */
 const FORMER = /\s*\(Former\)$/i;
 /** Raw figures round to whole dollars, so fiscal-year lines may exceed them by this much. */
@@ -26,14 +36,24 @@ const FIRST_FISCAL_YEAR = 1950;
 
 // --- NSF's row -----------------------------------------------------------------------------------
 
-/** Free text. A blank is absent, and so is the word `null`, which NSF puts in some old records. */
-const text = z
-  .string()
-  .nullish()
-  .transform((value) => {
-    const trimmed = value?.trim();
-    return trimmed === 'null' ? undefined : trimmed || undefined;
-  });
+/**
+ * A string as `read` turns it into plain text. A blank is absent, and so is the word `null`, which
+ * NSF puts in some old records.
+ */
+const textFrom = (read: (raw: string) => string) =>
+  z
+    .string()
+    .nullish()
+    .transform((value) => {
+      const plain = value && read(value).trim();
+      return plain === 'null' ? undefined : plain || undefined;
+    });
+
+/**
+ * Text in any field but the outcomes report. Entities are decoded here, before anything compares or
+ * masks it, so an address written with them is masked and a name means the same person.
+ */
+const text = textFrom(decodeEntities);
 
 /** Names and titles, which NSF pads with runs of spaces. */
 const line = text.transform((value) =>
@@ -52,46 +72,72 @@ const codes = text.transform((value) => [
 
 const code = codes.transform(([first]) => first);
 
+const stateCode = code.transform((value) => value && postalState(value));
+const districtCode = code.transform((value) => value?.replace(/^[A-Z]{2}(?=\d\d$)/, postalState));
+
 const isoDate = z.iso.date();
+
+/** NSF began in 1950. An older date is one it lacks, written as `01/01/1900`, or a slip. */
+const FIRST_DATE = '1950-01-01';
 
 /** `MM/DD/YYYY` to ISO; anything else but a blank is unreadable. */
 const date = text.transform((value, context) => {
   if (value === undefined) return;
   const [, month, day, year] = /^(\d\d)\/(\d\d)\/(\d{4})$/.exec(value) ?? [];
   const iso = `${year}-${month}-${day}`;
-  if (isoDate.safeParse(iso).success) return iso;
+  if (isoDate.safeParse(iso).success) return iso < FIRST_DATE ? undefined : iso;
   context.addIssue({ code: 'custom', message: 'not MM/DD/YYYY' });
   return z.NEVER;
 });
 
-/** `Name email` in one string, as NSF lists investigators; the address is dropped here. */
+/**
+ * What NSF has after a name: an email address, or on older awards a phone number, an address that lost
+ * its `@`, or a mailbox in a network of the time, such as `FAX: 206/555-0100`, `jdoe vax.example.edu`,
+ * `Bitnet:`, or `J.DOE/OMNET`.
+ */
+const CONTACT_AFTER_NAME =
+  / (?:\S*(?:@|\d\d|[:#])|c\/o |(?:[a-z]+ )?[^\s@]*[a-z\d]{2}\.[a-z]{2}[^\s@]*(?= |$)|(?:[A-Za-z]\.\S+ )?\S*(?:[Oo][Mm]|[Bb][Ii][Tt])[Nn][Ee][Tt]|(?:FAX|fax|TEL|tel|EXT|ext)\b(?!-)|Fax Number|[Pp]hone \W?\d).*/;
+
+/** `Name email` in one string, as NSF lists investigators; contact details are dropped here. */
 const people = z
   .array(z.string().nullable())
   .nullish()
   .transform((entries) =>
     (entries ?? [])
-      .map((entry) =>
-        oneLine(entry ?? '')
-          .split(' ')
-          .filter((word) => word !== 'null' && !word.includes('@'))
-          .join(' '),
-      )
+      .map((entry) => nameOf(oneLine(decodeEntities(entry ?? ''))))
       .filter((name) => name !== '' && !isPlaceholder(name.replace(FORMER, ''))),
   );
 
+/** The name in an entry, with the mark of a former investigator behind it. */
+function nameOf(entry: string): string {
+  const [before = '', ...after] = ` ${entry}`.split(/ \(Former\)/i);
+  const name = [before, ...after]
+    .join('')
+    .replace(CONTACT_AFTER_NAME, '')
+    .split(' ')
+    .filter((word) => word !== '' && word !== 'null')
+    .join(' ');
+  return name !== '' && after.length > 0 ? `${name} (Former)` : name;
+}
+
 /** Text in a publication. A year or a page sent as a number must not cost the whole list. */
-const citationText = z
-  .union([z.string(), z.number()])
-  .nullish()
-  .transform((value) => value?.toString().trim() || undefined);
+const citationFrom = (read: (raw: string) => string) =>
+  z
+    .union([z.string(), z.number()])
+    .nullish()
+    .transform((value) => read(value?.toString() ?? '').trim() || undefined);
+
+const citationText = citationFrom(decodeEntities);
+/** Text that publishers send with HTML and MathML tags. */
+const markedText = citationFrom(plainTitle);
 
 const publicationRow = z.object({
   artPageNum: citationText,
-  artTitl: citationText,
-  auth: citationText,
+  artTitl: markedText,
+  auth: markedText,
   dgtlObjId: citationText,
   endPageNum: citationText,
-  jrnlTitl: citationText,
+  jrnlTitl: markedText,
   jrnlVol: citationText,
   jrnlYr: citationText,
   parPblcId: citationText,
@@ -109,10 +155,10 @@ const awardRow = z.object({
   activeAwd: z.enum(['true', 'false']).transform((value) => value === 'true'),
   /** Whether this is one of the awards from before 1976 that NSF loaded on one day in 2004. */
   histAwd: text.transform((value) => value === 'true'),
-  abstractText: text,
+  abstractText: textFrom(plainAbstract),
   awardeeName: line,
   awardeeCity: line,
-  awardeeStateCode: code,
+  awardeeStateCode: stateCode,
   awardeeCountryCode: code,
   /** Kept only as whether NSF has one. */
   awardeeAddress: text.transform((value) => value !== undefined),
@@ -120,8 +166,9 @@ const awardRow = z.object({
   parentUeiNumber: code,
   perfLocation: line,
   perfCity: line,
-  perfStateCode: code,
-  perfDistrictCode: code,
+  perfStateCode: stateCode,
+  perfCountryCode: code,
+  perfDistrictCode: districtCode,
   pdPIName: line,
   piLastName: line,
   pi: people,
@@ -158,7 +205,13 @@ const awardRow = z.object({
     .array(publicationRow)
     .nullish()
     .transform((rows) => rows ?? []),
-  projectOutComesReport: text,
+  /** HTML as NSF sent it: its parser decodes entities itself, and its length tells if NSF cut it. */
+  projectOutComesReport: z
+    .string()
+    .nullish()
+    .transform((html) =>
+      ['', 'null'].includes(html?.trim() ?? '') ? undefined : (html ?? undefined),
+    ),
   awdSpAttnCode: code,
   awdSpAttnDesc: line,
 });
@@ -270,13 +323,20 @@ export const toDollars = (cents: number | undefined) =>
 
 // --- Tool records --------------------------------------------------------------------------------
 
+const STATE_DESCRIPTION =
+  'Two-letter state or territory code. Outside the United States NSF puts other text here, such as ILE-DE-FRANCE.';
+
 const awardeeShape = {
   name: z.string().optional().describe('Awardee, as NSF records it.'),
   kind: z
     .enum(['organization', 'person'])
     .describe('person when an individual holds the award, as fellows do.'),
   city: z.string().optional().describe('City of an organization. Withheld for a person.'),
-  state: z.string().optional().describe('Two-letter state or territory code.'),
+  state: z.string().optional().describe(STATE_DESCRIPTION),
+  country: z
+    .string()
+    .optional()
+    .describe('Country, for awardee_country. Absent when it is not known.'),
   uei: z.string().optional().describe('Unique Entity ID, for awardee_uei.'),
 };
 
@@ -333,12 +393,26 @@ export const AwardSummarySchema = z
   .describe('One award.');
 
 const PublicationSchema = z.object({
-  title: z.string().optional().describe('Title.'),
-  authors: z.string().optional().describe('Authors, as reported.'),
+  title: z
+    .string()
+    .optional()
+    .describe(
+      'Title, without markup. NSF keeps 255 characters, so a long one is cut, and only some of those end in ….',
+    ),
+  authors: z
+    .string()
+    .optional()
+    .describe('Authors, as reported. NSF keeps 255 characters, so a long list is cut.'),
   journal: z.string().optional().describe('Journal or venue.'),
   year: z.string().optional().describe('Year.'),
-  volume: z.string().optional().describe('Volume.'),
-  pages: z.string().optional().describe('Pages.'),
+  volume: z
+    .string()
+    .optional()
+    .describe('Volume. NSF keeps seven characters, so a long one is cut.'),
+  pages: z
+    .string()
+    .optional()
+    .describe('Pages. NSF keeps nine characters, so a long range can lose its end.'),
   doi: z.string().optional().describe('DOI without a resolver.'),
   other_identifier: z
     .string()
@@ -363,14 +437,17 @@ export const AwardDetailSchema = z.object({
     .object({
       name: z.string().optional().describe('Institution or place.'),
       city: z.string().optional().describe('City.'),
-      state: z.string().optional().describe('Two-letter state or territory code.'),
+      state: z.string().optional().describe(STATE_DESCRIPTION),
+      country: z.string().optional().describe('Country. Absent when it is not known.'),
       congressional_district: z
         .string()
         .optional()
         .describe('Congressional district, such as WA07, for performance_district.'),
     })
     .optional()
-    .describe('Where the work is done. For a person, only a host institution and its state.'),
+    .describe(
+      'Where the work is done. For a person, only a host institution, with its state and country.',
+    ),
   program_element_codes: z
     .array(z.string())
     .describe('Codes of every program that funds the award, for programs.'),
@@ -411,6 +488,12 @@ export const AwardDetailSchema = z.object({
     .string()
     .optional()
     .describe('Final public report from the grantee, as Markdown. Present when included.'),
+  project_outcomes_cut_by_nsf: z
+    .literal(true)
+    .optional()
+    .describe(
+      "True when NSF cut the end off the report, as it did with many long ones before mid-2016. NSF's API does not have the rest. Absent otherwise.",
+    ),
 });
 
 export type AwardSummary = z.infer<typeof AwardSummarySchema>;
@@ -447,7 +530,7 @@ export function toDetail(row: AwardRow, sections: readonly AwardSection[]): Awar
     nsf_status_note: row.awdSpAttnDesc,
     latest_amendment_date: row.latestAmendmentDate,
     publications: sections.includes('publications') ? row.jrnl.map(toPublication) : undefined,
-    project_outcomes: sections.includes('project_outcomes') ? outcomesOf(row) : undefined,
+    ...(sections.includes('project_outcomes') && outcomesOf(row)),
   };
 }
 
@@ -474,6 +557,8 @@ export interface CohortRow {
     | { kind: 'person'; name?: string }
     | { kind: 'organization'; name?: string; uei?: string };
   awardType: string | undefined;
+  /** Name of the awardee's. */
+  country: string | undefined;
   directorate: NamedOffice;
   division: NamedOffice;
   /** Comma-joined codes of every program that funds the award. */
@@ -520,6 +605,7 @@ export function toCohortRow(row: AwardRow): CohortRow {
         : { kind: 'organization', ...(row.ueiNumber && { uei: row.ueiNumber }) }),
     },
     awardType: row.transType,
+    country: countryName(row.awardeeCountryCode),
     directorate: {
       abbreviation: row.dirAbbr,
       code: row.orgCodeDir,
@@ -551,8 +637,10 @@ const isTerminated = (row: AwardRow) => row.awdSpAttnCode === TERMINATED_CODE;
  */
 export function isPerson(row: AwardRow): boolean {
   if (row.ueiNumber) return false;
-  if (row.transType === 'Fellowship Award') return true;
+  if (row.transType === FELLOWSHIP) return true;
   if (!row.awardeeName) return !row.awardeeAddress;
+  // Many a small firm is named for its investigator, such as Lindqvist Marine, Inc.
+  if (ORGANIZATION_WORD.test(row.awardeeName)) return false;
   const surname = row.piLastName && foldName(row.piLastName);
   return (
     UNNAMED_PERSON.test(row.awardeeName) ||
@@ -591,6 +679,7 @@ function toCommon(row: AwardRow): Omit<AwardSummary, 'abstract_snippet'> {
       kind: holder,
       city: holder === 'person' ? undefined : row.awardeeCity,
       state: row.awardeeStateCode,
+      country: countryName(row.awardeeCountryCode),
       uei: row.ueiNumber,
     },
     managing_program_code: row.managingPec,
@@ -615,21 +704,43 @@ function toCommon(row: AwardRow): Omit<AwardSummary, 'abstract_snippet'> {
 /** For a person, the site is reported only when it is a host institution, and never its city. */
 function performanceSiteOf(row: AwardRow): AwardDetail['performance_site'] {
   const state = row.perfStateCode;
+  const country = countryName(row.perfCountryCode);
   if (isPerson(row)) {
     const name = row.perfLocation;
     const isHost =
-      name && !isSameName(name, 'Fellowships') && !isSameName(name, row.awardeeName ?? '');
-    return isHost ? { name, state } : undefined;
+      name && !isSameName(name, 'Fellowships') && !UNNAMED_PERSON.test(name) && !isOwn(name, row);
+    return isHost ? { name, state, country } : undefined;
   }
   const site = {
     name: row.perfLocation,
     city: row.perfCity,
     state,
+    country,
     congressional_district: /^[A-Z]{2}\d\d$/.test(row.perfDistrictCode ?? '')
       ? row.perfDistrictCode
       : undefined,
   };
   return Object.values(site).some(Boolean) ? site : undefined;
+}
+
+/**
+ * Whether a site is the person who holds the award. NSF can write the name there in another order,
+ * with an initial for a part of it, or with a middle name that no other field has. A real
+ * institution starts or ends with some other word.
+ */
+function isOwn(site: string, row: AwardRow): boolean {
+  if (isSameName(site, row.awardeeName ?? '')) return true;
+  const names = [row.awardeeName, row.pdPIName, row.piLastName, ...row.pi];
+  const parts = new Set(names.flatMap((name) => wordsOf(name?.replace(FORMER, '') ?? '')));
+  const initials = new Set(Array.from(parts, ([letter]) => letter));
+
+  // `Lindqvist, Avery` the other way round.
+  const words = wordsOf(site.replace(/^([^,]+),(.+)$/, '$2 $1'));
+  const [other, ...more] = words.filter((word) => !parts.has(word) && !initials.has(word));
+  return (
+    words.some((word) => word.length > 1 && parts.has(word)) &&
+    (other === undefined || (more.length === 0 && other !== words[0] && other !== words.at(-1)))
+  );
 }
 
 function toPublication(row: z.output<typeof publicationRow>): Publication {
@@ -675,9 +786,22 @@ function webAddress(value: string | undefined): string | undefined {
   return protocol === 'https:' || protocol === 'http:' ? value : undefined;
 }
 
-/** The outcomes report, or `undefined` when there is none or it holds only editor markup. */
-function outcomesOf(row: AwardRow): string | undefined {
-  return (row.projectOutComesReport && htmlToMarkdown(row.projectOutComesReport)) || undefined;
+/** The outcomes report, unless there is none or it holds only editor markup, and whether NSF cut it. */
+function outcomesOf({
+  projectOutComesReport: html,
+}: AwardRow): Pick<AwardDetail, 'project_outcomes' | 'project_outcomes_cut_by_nsf'> {
+  if (html === undefined) return {};
+  return {
+    project_outcomes: htmlToMarkdown(html) || undefined,
+    ...(lostText(html) && { project_outcomes_cut_by_nsf: true }),
+  };
+}
+
+/** Whether NSF cut text off a report. A cut after the footer costs only photos. */
+function lostText(html: string): boolean {
+  return (
+    html.length >= CUT_REPORT_LENGTH && html.trimEnd().endsWith('...') && !REPORT_FOOTER.test(html)
+  );
 }
 
 /** Cut after masking, so a cut can't leave half an address behind. */
@@ -702,9 +826,13 @@ function oneLine(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
+function wordsOf(name: string): string[] {
+  return foldName(name).split(' ');
+}
+
 /** True for `Smith, Jane A` beside `Jane A. Smith`, and for `De La Cruz` beside `DeLaCruz`. */
 function isSameName(a: string, b: string): boolean {
-  const [first = [], second = []] = [a, b].map((name) => foldName(name).split(' '));
+  const [first = [], second = []] = [a, b].map(wordsOf);
   return (
     first.join('') === second.join('') || first.toSorted().join(' ') === second.toSorted().join(' ')
   );

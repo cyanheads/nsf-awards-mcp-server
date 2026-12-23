@@ -102,6 +102,7 @@ describe('the awards table', () => {
         award_fiscal_year: 2024,
         award_type: 'Standard Grant',
         awardee: 'Northfield State University',
+        awardee_country: 'United States',
         awardee_kind: 'organization',
         awardee_state: 'WA',
         awardee_uei: 'ABCDEFGHJKL1',
@@ -142,7 +143,7 @@ describe('the awards table', () => {
       terminated: false,
       title: 'Untitled',
     });
-    expect(Object.keys(row)).toHaveLength(26);
+    expect(Object.keys(row)).toHaveLength(27);
   });
 
   it('has the same types when the first rows are all NULL', async () => {
@@ -165,6 +166,7 @@ describe('the awards table', () => {
       'awardee_kind VARCHAR',
       'awardee_uei VARCHAR',
       'awardee_state VARCHAR',
+      'awardee_country VARCHAR',
       'performance_state VARCHAR',
       'performance_district VARCHAR',
       'directorate VARCHAR',
@@ -197,6 +199,24 @@ describe('the awards table', () => {
         `SELECT award_date + 1 AS next_day, obligated_amount / 4 AS quarter FROM ${tables.awardsTable} WHERE award_date IS NOT NULL`,
       ),
     ).toEqual([{ next_day: '2024-07-16', quarter: 125_000 }]);
+  });
+
+  it('names the country of the awardee, one name for all of its codes, and NULL without one', async () => {
+    const tables = await staged([
+      rawAward({ awardeeCountryCode: 'GM', id: '2400001', perfCountryCode: 'US' }),
+      rawAward({ awardeeCountryCode: 'ge', id: '2400002' }),
+      rawAward({ awardeeCountryCode: 'XU', id: '2400003' }),
+      rawAward({ awardeeCountryCode: '', id: '2400004' }),
+    ]);
+    expect(
+      await rowsOf(
+        tables,
+        `SELECT awardee_country AS country, COUNT(*)::INTEGER AS n FROM ${tables.awardsTable} GROUP BY 1 ORDER BY 1`,
+      ),
+    ).toEqual([
+      { country: 'Germany', n: 2 },
+      { country: null, n: 2 },
+    ]);
   });
 
   it('counts a fiscal year from October', async () => {
@@ -294,14 +314,20 @@ describe('a person', () => {
     const tables = await staged([
       rawFellow({ id: '2400001' }),
       rawFellow({ id: '2400002', perfLocation: 'Fellowships' }),
-      rawFellow({ id: '2400003', perfLocation: 'Riverbend Institute', perfStateCode: 'OR' }),
+      rawFellow({
+        id: '2400003',
+        perfCountryCode: 'SW',
+        perfLocation: 'Riverbend Institute',
+        perfStateCode: 'OR',
+      }),
     ]);
     const rows = await rowsOf(
       tables,
-      `SELECT awardee, awardee_kind, awardee_uei, awardee_state, performance_state, performance_district FROM ${tables.awardsTable} ORDER BY id`,
+      `SELECT awardee, awardee_kind, awardee_uei, awardee_state, awardee_country, performance_state, performance_district FROM ${tables.awardsTable} ORDER BY id`,
     );
     const fellow = {
       awardee: 'Marisol Vantongeren',
+      awardee_country: 'United States',
       awardee_kind: 'person',
       awardee_state: 'VT',
       awardee_uei: null,

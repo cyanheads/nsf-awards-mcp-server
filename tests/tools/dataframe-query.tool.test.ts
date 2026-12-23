@@ -126,7 +126,7 @@ describe('rows', () => {
   it('of the staged tables show every value on both surfaces', async () => {
     const { awards_table: awards, canvas_id } = await stageAwards();
     const { output, text } = await query(canvas_id, `SELECT * FROM ${awards} ORDER BY id`);
-    expect(output.columns).toHaveLength(26);
+    expect(output.columns).toHaveLength(27);
     expect(output.rows).toMatchObject([
       { id: '2400001', obligated_amount: 500_000, title: 'Kelp forest canopies' },
       { id: '2400002', obligated_amount: 1_234.5, title: 'Tidal marsh sediments' },
@@ -579,7 +579,7 @@ describe('a refusal', () => {
       [
         'denied_function',
         ValidationError,
-        'Leave out the function the message names. To list years or other values, write them out, as in unnest([2023, 2024, 2025]).',
+        'Leave out the function the message names. To list years, use FROM range(2015, 2026) AS years(year); write other values out, as in unnest([2023, 2024, 2025]).',
       ],
       ['denied_function_in_plan', ValidationError, SELECT_ONLY],
       ['plan_operator_not_allowed', ValidationError, SELECT_ONLY],

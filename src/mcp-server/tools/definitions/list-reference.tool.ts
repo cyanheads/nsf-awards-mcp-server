@@ -6,9 +6,11 @@
 import { type Context, tool, z } from '@cyanheads/mcp-ts-core';
 import { escapeMarkdownInline, markdown } from '@cyanheads/mcp-ts-core/utils';
 import type { AwardDetail } from '@/services/nsf/award-mapper.js';
+import { plainLetters } from '@/services/nsf/fold-name.js';
 import { getNsfServices } from '@/services/nsf/nsf-services.js';
 import { rewriteQuery } from '@/services/nsf/query-grammar.js';
 import { ASSISTANCE_LISTINGS, AWARD_TYPES, type AwardType } from '@/services/nsf/reference-data.js';
+import { renderTable } from '../render-table.js';
 
 const EntrySchema = z
   .object({
@@ -70,6 +72,12 @@ const QUERY_EXAMPLES: ReadonlyArray<{ meaning?: string; query: string }> = [
     query: 'machine-learning',
     meaning: 'A word with a hyphen is searched as a phrase, so this finds machine learning too.',
   },
+  { query: 'CO₂', meaning: 'A small digit is searched full size.' },
+  {
+    query: '"El Niño"',
+    meaning:
+      'An accent or apostrophe is searched in its other spellings too, so this finds El Nino. El Nino does not find El Niño.',
+  },
   {
     query: 'title:quantum',
     meaning:
@@ -105,19 +113,25 @@ const AWARD_FIELDS = {
 
 /** Fields of an analysis. */
 const ANALYSIS_FIELDS = {
+  fiscal_year:
+    'Sent to nsf_analyze_funding, it makes every figure count only the money NSF committed in that federal fiscal year, October through September, and only the awards that got some. An award whose additions and cuts in that year cancel out is not counted. It goes from 1978, because earlier records are incomplete, to the year in progress, which is not final.',
   obligated_total:
-    'obligated_amount added up over the chosen awards. Date filters choose awards, not dollars, so this is their whole-life money.',
+    'obligated_amount added up over the chosen awards. Date filters choose awards, not dollars, so this is their whole-life money. With fiscal_year, only what NSF committed in that year.',
   by_obligation_year:
-    'Dollars of the chosen awards by the fiscal year NSF committed them. A year is complete only when the chosen awards include those dated up to six fiscal years before it.',
+    'Dollars of the chosen awards by the fiscal year NSF committed them. Date filters can leave out awards with money in a year. For all the money of one year, send fiscal_year and no date filter. For a trend over several, send the first day of the first year as expiration_date_from and no other date filter or status, because awards get almost no money in a year that begins after they expire.',
   by_award_year:
-    'Whole-life dollars of the awards made in each fiscal year, whenever the money was committed.',
+    'Dollars of the awards made in each fiscal year, whenever the money was committed. With fiscal_year, only what was committed in that year.',
   unallocated_amount:
-    'Dollars that NSF gives no usable year for. With by_obligation_year it adds to obligated_total.',
+    'Dollars that NSF gives no usable year for. With by_obligation_year it adds to obligated_total. Absent with fiscal_year, which has unsplit_awards instead.',
+  unsplit_awards:
+    'With fiscal_year, the awards whose money NSF gives no usable year for, and their whole-life dollars. Some of it can belong to the year asked for, so it is in no other figure.',
+  largest_awards:
+    'The awards with the most of the money in obligated_total, largest first, and equal ones by award number. The list ends at 500 awards; awards_totaled counts them all. An award to an individual has no awardee here.',
 };
 
 const WITHHELD = {
   'awardee.kind':
-    'organization, or person when someone holds the award in their own name, as fellows do. The city of a person is withheld, and performance_site gives only a host institution and its state.',
+    'organization, or person when someone holds the award in their own name, as fellows do. The city of a person is withheld, and performance_site gives only a host institution, with its state and country.',
   '[email withheld]':
     "Stands in text where an email address was, as [phone withheld] does for a phone number. NSF's contact and street-address fields are never returned.",
 };
@@ -128,11 +142,11 @@ const COVERAGE = {
   'Money committed, not spent':
     'USAspending has what was paid. It files a grant under its award number, as in ASST_NON_1420634_049.',
   'Awards before 1976':
-    'Most, about 111,000, have only a title, awardee, state, amount, and start and expiration dates. Filters on award date, award type, person, program, directorate, or division miss them; choose them by start_date_from and start_date_to.',
+    'Most, about 111,000, have only a title, awardee, state, amount, and start and expiration dates. Filters on award date, award type, person, program, directorate, division, country, or place of performance miss them; choose them by start_date_to, such as 1975-12-31.',
   'Awards before 1990':
     'Few have an abstract, so query can miss them. Some also lack initiative codes or an ALN, and filters on those miss them too.',
   '10,000 matches':
-    "nsf_search_awards serves the first 10,000 matches and nsf_analyze_funding totals at most 9,999 awards. Split a larger set by start_date_from and start_date_to, which every award has. Past 3,000 matches NSF's count can be off slightly.",
+    "nsf_search_awards serves the first 10,000 matches and nsf_analyze_funding totals at most 25,000 awards. Split a larger set by start_date_from and start_date_to; only a part without start_date_from holds the awards whose start date NSF does not know. A set for one fiscal_year is narrowed by directorate, division, or state instead. Past 3,000 matches NSF's count can be off slightly.",
   'Reuse and credit':
     'Award data and abstracts are in the public domain. Publications belong to their publishers, so only citations and links are returned. Credit: Courtesy: U.S. National Science Foundation.',
 };
@@ -198,9 +212,9 @@ function textOf({ created_2026, details, directorate, name, value }: Entry): str
   );
 }
 
-/** NSF writes `&` and drops commas where a caller may not, so neither may cost a match. */
+/** NSF writes `&` and drops commas and accents where a caller may not, so none may cost a match. */
 function searchable(text: string): string {
-  return text.toLowerCase().replaceAll('&', ' and ').replaceAll(',', ' ');
+  return plainLetters(text).toLowerCase().replaceAll('&', ' and ').replaceAll(',', ' ');
 }
 
 // --- Tool ----------------------------------------------------------------------------------------
@@ -260,13 +274,10 @@ export const listReferenceTool = tool('nsf_list_reference', {
     const parts = [`**Topic:** ${topic} · **Entries:** ${entries.length}`];
     if (entries.length > 0)
       parts.push(
-        [
-          `| ${columns.map(({ title }) => title).join(' | ')} |`,
-          `|${':--|'.repeat(columns.length)}`,
-          ...entries.map(
-            (entry) => `| ${columns.map(({ toCell }) => toCell(entry)).join(' | ')} |`,
-          ),
-        ].join('\n'),
+        renderTable(
+          columns.map(({ title }) => title),
+          entries.map((entry) => columns.map(({ toCell }) => toCell(entry))),
+        ),
       );
     return [{ type: 'text', text: parts.join('\n\n') }];
   },

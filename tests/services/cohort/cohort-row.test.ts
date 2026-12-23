@@ -24,6 +24,7 @@ describe('an award to an organization', () => {
           { cents: 20_000_000, fiscalYear: 2025 },
         ],
       },
+      country: 'United States',
       programNames: 'BIOLOGICAL OCEANOGRAPHY',
       state: 'WA',
       terminated: false,
@@ -56,6 +57,7 @@ describe('an award to an organization', () => {
       row.managingProgram,
       row.money?.obligatedCents,
       row.state,
+      row.country,
     ])
       expect(absent).toBeUndefined();
     expect(row.money?.years).toEqual([]);
@@ -117,10 +119,14 @@ describe('an award to a person', () => {
       'an award of another type without an address',
       { awardeeName: 'Individual Award', transType: 'Standard Grant' },
     ],
-  ])('from %s keeps the state, and neither home city nor district', (_case, overrides) => {
-    const row = cohortRow(rawFellow(overrides));
-    expect(row).toMatchObject({ awardee: { kind: 'person' }, state: 'VT' });
-    expect(JSON.stringify(row)).not.toMatch(/HOLLOW|VT00/i);
+  ])('from %s keeps state and country, not home city, district, or site', (_case, overrides) => {
+    const row = cohortRow(rawFellow({ perfCountryCode: 'SW', ...overrides }));
+    expect(row).toMatchObject({
+      awardee: { kind: 'person' },
+      country: 'United States',
+      state: 'VT',
+    });
+    expect(JSON.stringify(row)).not.toMatch(/HOLLOW|VT00|Sweden/i);
   });
 
   it('is not what a fellowship to an organization with a UEI is', () => {
@@ -129,7 +135,20 @@ describe('an award to a person', () => {
   });
 });
 
+it('has no date where NSF writes the first day of 1900', () => {
+  const none = '01/01/1900';
+  expect(cohortRow(rawAward({ date: none, expDate: none, startDate: none }))).toMatchObject({
+    awardDate: undefined,
+    expirationDate: undefined,
+    startDate: undefined,
+  });
+});
+
 it('keeps no contact detail', () => {
-  const rows = JSON.stringify([cohortRow(rawAward()), cohortRow(rawFellow())]);
-  expect(rows).not.toMatch(/@|COLLEGE WAY|99999|555010/);
+  const written = rawAward({
+    title: 'Reefs &amp; tides, alindqvist&#64;example.edu or alind<i>qvist</i>@example.edu',
+  });
+  expect(cohortRow(written).title).toBe('Reefs & tides, [email withheld] or [email withheld]');
+  const rows = JSON.stringify([rawAward(), rawFellow(), written].map(cohortRow));
+  expect(rows).not.toMatch(/@|&#|COLLEGE WAY|99999|555010/);
 });

@@ -76,7 +76,7 @@ describe('a canvas', () => {
         },
       ],
     });
-    expect(output.tables[0]?.columns).toHaveLength(26);
+    expect(output.tables[0]?.columns).toHaveLength(27);
     expect(output.tables[0]?.columns).toEqual(
       expect.arrayContaining([
         { name: 'id', type: 'VARCHAR' },

@@ -6,13 +6,15 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  outcomesNotice,
   renderAppliedFilters,
+  renderDetail,
   renderNotice,
   renderSummary,
   unreadableMoneyNotice,
 } from '@/mcp-server/tools/render-award.js';
-import { readAwardRow, toSummary } from '@/services/nsf/award-mapper.js';
-import { type RawAward, rawAward, rawFellow } from '../helpers/award-rows.js';
+import { readAwardRow, toDetail, toSummary } from '@/services/nsf/award-mapper.js';
+import { cutReport, type RawAward, rawAward, rawFellow, rawReport } from '../helpers/award-rows.js';
 import { leavesOf, unescapeMarkdown } from '../helpers/tool-results.js';
 
 function read(raw: RawAward) {
@@ -55,8 +57,18 @@ describe('renderSummary', () => {
 
   it('shows a fellow without a city', () => {
     expect(renderSummary(toSummary(read(rawFellow())))).toContain(
-      'Marisol Vantongeren (person, VT)',
+      'Marisol Vantongeren (person, VT, United States)',
     );
+  });
+
+  it('shows the country of an awardee, and nothing in its place without one', () => {
+    const abroad = { awardeeCity: 'OXFORD', awardeeName: 'University of Oxford' };
+    const shown = (awardeeCountryCode: string) =>
+      renderSummary(
+        toSummary(read(rawAward({ ...abroad, awardeeCountryCode, awardeeStateCode: '' }))),
+      );
+    expect(shown('UK')).toContain('University of Oxford (organization, OXFORD, United Kingdom)');
+    expect(shown('')).toContain('University of Oxford (organization, OXFORD)');
   });
 
   it('keeps a snippet from acting as Markdown', () => {
@@ -101,6 +113,42 @@ describe('unreadableMoneyNotice', () => {
     expect(unreadableMoneyNotice([unreadable('1234567'), unreadable('1234568')])).toMatch(
       /1234567.*1234568/,
     );
+  });
+});
+
+describe('an outcomes report', () => {
+  const REPORTS = {
+    cut: cutReport(rawReport(`<p>${'Reefs recover. '.repeat(400)}</p>`)),
+    emptied: cutReport(rawReport(`<!--${'mso '.repeat(1_200)}-->`)),
+    none: undefined,
+    whole: rawReport('<p>Reefs recover.</p>'),
+  };
+  const award = (kind: keyof typeof REPORTS, id = '2400001') =>
+    toDetail(read(rawAward({ id, projectOutComesReport: REPORTS[kind] })), ['project_outcomes']);
+
+  it.each([
+    ['cut', /\n\n\*\*Project outcomes report \(cut off by NSF\)\*\*\n\n> Reefs recover\. /],
+    ['emptied', /\n\n\*\*Project outcomes report \(cut off by NSF\)\*\*$/],
+    ['whole', /\n\n\*\*Project outcomes report\*\*\n\n> Reefs recover\.\n>/],
+  ] as const)('that is %s has its own heading', (kind, end) => {
+    expect(renderDetail(award(kind))).toMatch(end);
+  });
+
+  it('that does not exist has no heading', () => {
+    expect(renderDetail(award('none'))).not.toContain('Project outcomes report');
+  });
+
+  it('is spoken of when NSF cut it or when no award has one', () => {
+    const cut = (ids: string) =>
+      `NSF cut off the outcomes report of ${ids}; its API does not have the rest.`;
+    expect(outcomesNotice([award('cut'), award('emptied', '2400002')])).toBe(
+      cut('2400001, 2400002'),
+    );
+    expect(outcomesNotice([award('none'), award('emptied', '2400002')])).toBe(cut('2400002'));
+    expect(outcomesNotice([award('none'), award('none', '2400002')])).toBe(
+      'None of these awards has an outcomes report yet.',
+    );
+    expect(outcomesNotice([award('none'), award('whole', '2400002')])).toBeUndefined();
   });
 });
 

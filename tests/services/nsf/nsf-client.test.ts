@@ -9,7 +9,7 @@ import { createMockContext, type MockContextLogger } from '@cyanheads/mcp-ts-cor
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { type NsfCall, NsfClient, type NsfParameter } from '@/services/nsf/nsf-client.js';
 import { getNsfServices } from '@/services/nsf/nsf-services.js';
-import { awardsBody, rawAward } from '../../helpers/award-rows.js';
+import { awardsBody, rawAward, rawFellow } from '../../helpers/award-rows.js';
 import {
   AWARDS,
   failure,
@@ -128,6 +128,17 @@ describe('a request for awards', () => {
     const line = JSON.stringify(calls[0]);
     for (const part of ['2400009', 'awardeeCity', 'startDate']) expect(line).toContain(part);
     for (const part of ['2400001', '98105', 'marker']) expect(line).not.toContain(part);
+  });
+
+  it('logs unreadable fields of an award to a person without its number', async () => {
+    nsf.answer(AWARDS, () =>
+      Response.json(awardsBody([rawFellow({ id: '2400010', startDate: 'marker' })])),
+    );
+    const ctx = createMockContext();
+    await succeed(() => readAwards({ ctx }));
+    const line = JSON.stringify((ctx.log as MockContextLogger).calls);
+    expect(line).toContain('to an individual: startDate');
+    expect(line).not.toContain('2400010');
   });
 });
 
@@ -608,6 +619,27 @@ describe('counts by category', () => {
       { count: 4, key: 'WA' },
       { count: 2, key: 'OR' },
       { count: 1, key: '' },
+    ]);
+  });
+
+  it('put a country that NSF spells in two letter cases under one code', async () => {
+    nsf.answer(
+      REFINE,
+      refine({
+        'inst.ctry_code': [
+          ['US', 3],
+          ['UK', 2],
+          ['us', 1],
+          ['uk', 1],
+          ['', 1],
+        ],
+        amd_amt: [['1', 10]],
+      }),
+    );
+    expect((await succeed(count))?.country).toEqual([
+      { count: 4, key: 'US' },
+      { count: 3, key: 'UK' },
+      { count: 3, key: '' },
     ]);
   });
 

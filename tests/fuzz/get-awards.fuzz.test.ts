@@ -52,10 +52,25 @@ describe('nsf_get_awards', () => {
         (id: string) => id,
         (id: string) => `DMR-${id}`,
         (id: string) => `NSF ${id}`,
+        (id: string) => `NSF Award No. DMR\u2013${id}`,
+        (id: string) => `(CNS/IIS #${id})`,
+        (id: string) => `BSF-${id}`,
+        (id: string) => `OPP${id}`,
+        (id: string) => `EAR${id.slice(0, 2)}-${id.slice(2)}`,
         (id: string) => `ASST_NON_${id}_049`,
         (id: string) => `https://www.nsf.gov/awardsearch/show-award/?AWD_ID=${id}`,
+        (id: string) => `https://api.nsf.gov/services/v1/awards/${id}.json`,
       );
-      const asked = fc.record({ form, number });
+      const separator = fc.constantFrom(', ', ' ', '; ', '\n', ' and ', ' & ', ' / ', ',');
+      const asked = fc
+        .record({
+          parts: fc.array(fc.record({ form, number }), { maxLength: 4, minLength: 1 }),
+          separator,
+        })
+        .map(({ parts, separator }) => ({
+          id: parts.map(({ form, number }) => form(number)).join(separator),
+          numbers: parts.map((part) => part.number),
+        }));
       const junk = fc.constantFrom(
         'coral',
         '12',
@@ -63,14 +78,18 @@ describe('nsf_get_awards', () => {
         '__proto__',
         'constructor',
         '<b>2500000</b>',
+        'BK2500000',
+        '2500000-2500002',
+        '2500000, coral',
+        '2500000, 500002',
       );
 
       await fc.assert(
         fc.asyncProperty(
-          fc.array(asked, { maxLength: 150, minLength: 1 }),
+          fc.array(asked, { maxLength: 60, minLength: 1 }),
           fc.uniqueArray(junk),
           async (valid, malformed) => {
-            const ids = [...valid.map(({ form, number }) => form(number)), ...malformed];
+            const ids = [...valid.map(({ id }) => id), ...malformed];
             const result = await runToolContract(getAwardsTool, { ids });
             const { awards, deferred_ids, not_found } =
               result.structuredContent as unknown as Output;
@@ -82,7 +101,7 @@ describe('nsf_get_awards', () => {
               ...deferred_ids,
             ];
             expect(accounted.toSorted()).toEqual(
-              [...new Set(valid.map((v) => v.number))].toSorted(),
+              [...new Set(valid.flatMap((v) => v.numbers))].toSorted(),
             );
             expect(awards.map(({ id }) => id).every(isHeld)).toBe(true);
             expect(unknown.map(({ id }) => id).some(isHeld)).toBe(false);

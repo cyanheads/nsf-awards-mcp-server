@@ -12,8 +12,8 @@ import { sqlGate } from '@/config/sql-gate.js';
 import type { Breakdowns, Group, YearTotal } from '@/services/cohort/breakdowns.js';
 import { Cohort } from '@/services/cohort/cohort.js';
 import { type CohortTables, findCohortTables } from '@/services/cohort/cohort-tables.js';
+import { queriesOf, refusalOf } from '@/services/cohort/fiscal-year-set.js';
 import {
-  type AppliedFilters,
   AppliedFiltersSchema,
   type AwardFilterInput,
   awardFilterShape,
@@ -23,10 +23,22 @@ import {
   optionalText,
 } from '@/services/nsf/award-filters.js';
 import { toDollars } from '@/services/nsf/award-mapper.js';
-import { agreesWith, REACHABLE_MATCHES, sumOfSizes } from '@/services/nsf/match-counts.js';
-import type { CategoryCounts } from '@/services/nsf/nsf-client.js';
+import {
+  agreesWith,
+  MOST_TOTALED,
+  REACHABLE_MATCHES,
+  sumOfSizes,
+} from '@/services/nsf/match-counts.js';
+import type { NsfParameter } from '@/services/nsf/nsf-client.js';
 import { filterLookups, getNsfServices } from '@/services/nsf/nsf-services.js';
-import type { OrganizationList } from '@/services/nsf/organizations.js';
+import {
+  count,
+  finishedNotices,
+  NARROW_YEAR,
+  narrowingHint,
+  ONE_DAY,
+  SPLIT_BY_START,
+} from '../analysis-notices.js';
 import { clampLimit, limitInput, offsetInput } from '../clamp-limit.js';
 import {
   dollars,
@@ -85,13 +97,28 @@ const OutputSchema = z.object({
   complete: z
     .boolean()
     .describe('Whether every award was read. Totals and breakdowns are present only then.'),
-  cohort_total: z.number().describe("NSF's count of matching awards."),
+  fiscal_year: z
+    .number()
+    .optional()
+    .describe(
+      'The one fiscal year whose money the figures count. Absent when they count the whole life of each award.',
+    ),
+  cohort_total: z
+    .number()
+    .describe(
+      "NSF's count of matching awards; with fiscal_year, of those that can have money in it. At 10,000 with none read, more can match.",
+    ),
   awards_read: z.number().describe('Awards read so far.'),
   cursor: z
     .string()
     .optional()
     .describe('For the next call, while there is more to read or to page.'),
-  awards_totaled: z.number().optional().describe('Awards behind every figure below.'),
+  awards_totaled: z
+    .number()
+    .optional()
+    .describe(
+      'Awards the figures count. With fiscal_year, those with money in it, without any whose additions and cuts in that year cancel out.',
+    ),
   unreadable_awards: z
     .array(z.string())
     .optional()
@@ -99,11 +126,22 @@ const OutputSchema = z.object({
   obligated_total: z
     .number()
     .optional()
-    .describe('Dollars NSF has committed to these awards over their whole life, net.'),
+    .describe(
+      'Dollars NSF has committed to these awards, net: over their whole life, or in fiscal_year alone.',
+    ),
   unallocated_amount: z
     .number()
     .optional()
-    .describe('Part of obligated_total that NSF does not split by year.'),
+    .describe('Part of obligated_total that NSF does not split by year. Absent with fiscal_year.'),
+  unsplit_awards: z
+    .object({
+      award_count: awardCount,
+      obligated: z.number().describe('Dollars over their whole life.'),
+    })
+    .optional()
+    .describe(
+      'Only with fiscal_year: awards whose money NSF does not split by year. Some of it can belong to that year. In no other figure.',
+    ),
   median_obligated: z
     .number()
     .optional()
@@ -112,20 +150,49 @@ const OutputSchema = z.object({
     .object({ award_count: awardCount, obligated })
     .optional()
     .describe('Awards NSF ended early.'),
-  by_obligation_year: yearTotals('Money by the year NSF committed it.'),
-  by_award_year: yearTotals('Whole-life money by the year of the award date.'),
+  by_obligation_year: yearTotals(
+    'Money by the year NSF committed it. With fiscal_year, that year alone.',
+  ),
+  by_award_year: yearTotals(
+    'Money by the year of the award date, whenever it was committed. With fiscal_year, only the money of that year.',
+  ),
   by_directorate: groupList.optional().describe('Directorates by code, always whole.'),
   by_award_type: groupList.optional().describe('Kinds of award, always whole.'),
-  by_division: pagedGroups('Divisions by code.'),
+  by_division: pagedGroups(
+    'Divisions by code. One field can have two rows, an old code and a 2026 one.',
+  ),
   by_program: pagedGroups('Managing programs by code, so each dollar counts once.'),
   by_awardee: pagedGroups(
     'Awardees by Unique Entity ID, or by name without one. People are one group, individuals.',
   ),
   by_state: pagedGroups("Awardee's state or territory."),
+  largest_awards: z
+    .object({
+      award_count: z.number().describe('Awards in the whole list, 500 at most.'),
+      rows: z
+        .array(
+          z
+            .object({
+              id: z.string().describe('Award number, for nsf_get_awards.'),
+              title: z.string().optional().describe('Title. Absent when NSF has none.'),
+              awardee: z
+                .string()
+                .optional()
+                .describe('Organization that holds it. Absent for an award to an individual.'),
+              award_date: z.string().optional().describe('Day NSF made it, when known.'),
+              obligated,
+              terminated: z.boolean().describe('Whether NSF ended it early.'),
+            })
+            .describe('One award.'),
+        )
+        .describe('Awards from top_offset on, largest amount first.'),
+    })
+    .optional()
+    .describe('The largest of the awards behind obligated_total, by the money it counts.'),
   next_top_offset: z
     .number()
     .optional()
-    .describe('top_offset for the next rows of the four paged lists. Absent when none has more.'),
+    .describe('top_offset for the next rows of the five paged lists. Absent when none has more.'),
   dataset: z
     .object({
       canvas_id: z.string().describe('Canvas that holds both tables.'),
@@ -136,7 +203,9 @@ const OutputSchema = z.object({
         .describe('When the canvas expires if it is not used again (ISO 8601).'),
     })
     .optional()
-    .describe('SQL tables of the awards behind every figure. Absent when there are none.'),
+    .describe(
+      'SQL tables of the awards behind every figure. With fiscal_year they still hold whole lives, and leave out unsplit_awards. Absent when there are none.',
+    ),
 });
 
 type Output = z.infer<typeof OutputSchema>;
@@ -144,16 +213,21 @@ type Output = z.infer<typeof OutputSchema>;
 export const analyzeFundingTool = tool(NAME, {
   title: 'Total NSF funding',
   description:
-    'Total NSF money for a set of awards and break it down by fiscal year, directorate, division, program, awardee, state, and award type. Takes the nsf_search_awards filters and needs at least one. It reads every matching award, up to 9,999, which can take most of a minute. A large set returns complete: false with a cursor and no totals; call again with that cursor to continue. Date filters choose awards, not dollars: obligated_total is the whole-life money of the chosen awards. For money obligated in one fiscal year, set award_date_from six fiscal years earlier (2018-10-01 for fiscal 2025), leave out award_date_to, and read that year in by_obligation_year. Figures are net of money NSF took back, so a past year can be lower than first reported. An obligation is money committed, not spent.',
+    'Total NSF money for a set of awards, break it down by fiscal year, directorate, division, program, awardee, state, and award type, and list the largest awards. Takes the nsf_search_awards filters and fiscal_year, and needs at least one of them. It reads every matching award, up to 25,000, and one call can take most of a minute. A large set takes several calls: until the last, each returns complete: false with a cursor and no totals; call again with that cursor to continue. Figures are the whole-life money of the chosen awards, and date filters choose awards, not dollars. For the money of one fiscal year, such as which institutions got the most in 2025, send fiscal_year instead of a date filter; every figure then counts that year alone. For a trend over several years, set expiration_date_from to the first day of the first one (2020-10-01 for fiscal 2021), leave out every other date filter and status, and read by_obligation_year. Figures are net of money NSF took back, so a past year can be lower than first reported. An obligation is money committed, not spent.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     ...awardFilterShape,
+    fiscal_year: z
+      .preprocess(blankAsUnset, z.number().int().optional())
+      .describe(
+        'Count only money committed in this federal fiscal year, from 1978 to the one in progress. Fiscal 2025 is 2024-10-01 to 2025-09-30. It chooses awards by their dates itself, so it cannot be sent with a date filter or with status active or expired.',
+      ),
     top: limitInput(
       10,
-      'Rows in each of by_division, by_program, by_awardee, and by_state. Default 10; a larger value returns at most 500 and says so.',
+      'Rows in each of by_division, by_program, by_awardee, by_state, and largest_awards. Default 10; a larger value returns at most 500 and says so.',
     ),
     top_offset: offsetInput(
-      'Rows to skip in those four lists. Use next_top_offset with the cursor from the previous call.',
+      'Rows to skip in those five lists. Use next_top_offset with the cursor from the previous call.',
     ),
     cursor: optionalText(
       'Continues an unfinished count or pages the breakdowns of a finished one. Send it alone or with the same filters. Lasts 30 minutes after its last use.',
@@ -181,15 +255,14 @@ export const analyzeFundingTool = tool(NAME, {
     {
       reason: 'no_filter',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'Neither a filter nor a cursor was sent.',
+      when: 'Neither a filter, fiscal_year, nor a cursor was sent.',
       recovery: 'Send at least one filter, such as awardee_states or programs.',
     },
     {
       reason: 'cohort_too_large',
       code: JsonRpcErrorCode.ValidationError,
-      when: '10,000 or more awards match.',
-      recovery:
-        'Split the set by start_date_from and start_date_to, which every award has, and add the results, or narrow it with a directorate or state.',
+      when: 'More than 25,000 awards match, or 10,000 or more of them start on one day.',
+      recovery: `${SPLIT_BY_START} Or narrow the set with a directorate or state.`,
     },
     {
       reason: 'cursor_not_found',
@@ -201,7 +274,7 @@ export const analyzeFundingTool = tool(NAME, {
     {
       reason: 'cursor_mismatch',
       code: JsonRpcErrorCode.ValidationError,
-      when: "A filter sent with the cursor differs from the cursor's own.",
+      when: "A filter or fiscal_year sent with the cursor differs from the cursor's own.",
       recovery: 'Send the cursor alone to continue, or drop the cursor to analyze the new filters.',
     },
     {
@@ -309,7 +382,14 @@ export const analyzeFundingTool = tool(NAME, {
   async handler(input, ctx) {
     const { client, cohortReader, cohorts, organizations } = getNsfServices();
     const call = client.startCall(ctx);
-    const { canvas_id: canvasId, cursor, top, top_offset: topOffset, ...filters } = input;
+    const {
+      canvas_id: canvasId,
+      cursor,
+      fiscal_year: fiscalYear,
+      top,
+      top_offset: topOffset,
+      ...filters
+    } = input;
 
     const clamp = clampLimit({ cap: TOP_CAP, control: 'top', tool: NAME, value: top }, ctx);
     if (!clamp.ok) throw ctx.fail('limit_too_large', clamp.message);
@@ -323,38 +403,69 @@ export const analyzeFundingTool = tool(NAME, {
     }
 
     const normalize = async (wanted: AwardFilterInput) => {
-      const result = await normalizeFilters(wanted, filterLookups(call));
+      const result = await normalizeFilters(wanted, filterLookups(call), fiscalYear);
       if (!result.ok) throw ctx.fail(result.reason, result.message, result.data, result.options);
       return result.filters;
     };
 
+    const tooLarge = (hint: string | undefined) =>
+      ctx.fail(
+        'cohort_too_large',
+        'Too many awards match for one analysis.',
+        hint ? { recovery: { hint } } : undefined,
+      );
+
     let cohort: Cohort;
     if (cursor === undefined) {
+      const refusal = fiscalYear === undefined ? undefined : refusalOf(fiscalYear, filters);
+      if (refusal !== undefined) throw ctx.fail('invalid_filter', refusal);
       const normalized = await normalize(filters);
       const { applied, parameters } = normalized;
-      if (parameters.awards.length === 0)
+      if (parameters.awards.length === 0 && fiscalYear === undefined)
         throw ctx.fail('no_filter', 'There is no filter to choose awards by.');
       ctx.enrich({ applied_filters: applied });
 
-      const { total } = await client.readAwards({ count: 0, parameters: parameters.awards }, call);
-      if (total >= REACHABLE_MATCHES) {
-        const counts = await client.countCategories(parameters.refine, call);
-        const checked = counts && agreesWith(total, counts) ? counts : undefined;
-        const hint = checked && narrowingHint(checked, await organizations.load(call));
-        throw ctx.fail(
-          'cohort_too_large',
-          'Too many awards match for one analysis.',
-          hint ? { recovery: { hint } } : undefined,
-        );
+      const queries =
+        fiscalYear === undefined
+          ? { awards: [parameters.awards], refine: parameters.refine }
+          : queriesOf(fiscalYear, parameters);
+      const countOf = async (query: NsfParameter[]) =>
+        (await client.readAwards({ count: 0, parameters: query }, call)).total;
+      const parts = await Promise.all(
+        queries.awards.map(async (query) => ({ parameters: query, total: await countOf(query) })),
+      );
+      const [main, ...odd] = parts;
+      // Nearly all the money of a year is in its main part, and NSF can count 0 when it fails.
+      if (main?.total === 0 && odd.some(({ total }) => total > 0))
+        main.total = await countOf(main.parameters);
+      if (parts.some(({ total }) => total >= REACHABLE_MATCHES)) {
+        // The real count, which saves a set that is far too large the search for its windows.
+        const counts = await client.countCategories(queries.refine, call);
+        const others = odd.reduce((sum, { total }) => sum + total, 0);
+        if (counts && agreesWith(REACHABLE_MATCHES, counts)) {
+          const matches = sumOfSizes(counts) + others;
+          if (matches > MOST_TOTALED)
+            throw tooLarge(
+              narrowingHint({ counts, fiscalYear, matches }, await organizations.load(call)),
+            );
+        }
       }
-      cohort = new Cohort({ filters: normalized, input: filters, tenantId: ctx.tenantId, total });
+      cohort = new Cohort({
+        filters: normalized,
+        fiscalYear,
+        input: filters,
+        parts,
+        tenantId: ctx.tenantId,
+      });
     } else {
       const known = cohorts.find(cursor, ctx.tenantId);
       if (!known) throw ctx.fail('cursor_not_found', 'No analysis is kept under this cursor.');
       const sent = sentFilters(filters);
       if (
-        Object.keys(sent).length > 0 &&
-        !choosesSameAwards(await normalize({ ...known.input, ...sent }), known.filters)
+        // Before the filters are put together, which for another year could make a refused pair.
+        (fiscalYear !== undefined && fiscalYear !== known.fiscalYear) ||
+        (Object.keys(sent).length > 0 &&
+          !choosesSameAwards(await normalize({ ...known.input, ...sent }), known.filters))
       )
         throw ctx.fail('cursor_mismatch', "The filters are not the cursor's own.");
       ctx.enrich({ applied_filters: known.filters.applied });
@@ -367,6 +478,11 @@ export const analyzeFundingTool = tool(NAME, {
     const arrived = await cohortReader.read(cohort, call);
     // A caller that has gone leaves the rows for the next call instead of tables nobody asked for.
     ctx.signal.throwIfAborted();
+    const { excess } = cohort.windows;
+    if (excess) {
+      const general = excess === 'day' ? ONE_DAY : undefined;
+      throw tooLarge(cohort.fiscalYear === undefined ? general : NARROW_YEAR);
+    }
     const breakdowns = cohort.finish(
       sql &&
         ((awards, summary) => {
@@ -389,16 +505,19 @@ export const analyzeFundingTool = tool(NAME, {
     const notice = [
       clamp.notice,
       ...cohort.filters.notices,
+      ...(shown.total > 0 ? cohort.filters.matchNotices : []),
       ...(breakdowns
         ? finishedNotices(cohort, breakdowns)
         : [
-            arrived === 0 && cohort.hasUnread
-              ? "No awards arrived before this call's time ran out. Call nsf_analyze_funding again with this cursor; if that reads none either, wait a few minutes."
-              : `Read ${count(shown.awardsRead)} of ${count(shown.total)} awards. Call nsf_analyze_funding again with this cursor; totals come when every award has been read.`,
+            !cohort.isCounted
+              ? 'At least 10,000 awards match, and NSF had not finished counting them when this call ended. Call nsf_analyze_funding again with this cursor to go on.'
+              : arrived === 0 && cohort.hasUnread
+                ? "No awards arrived before this call's time ran out. Call nsf_analyze_funding again with this cursor; if that reads none either, wait a few minutes."
+                : `Read ${count(shown.awardsRead)} of ${count(shown.total)} awards. Call nsf_analyze_funding again with this cursor; totals come when every award has been read.`,
           ]),
       cohort.filters.applied.performance_district !== undefined && INDIVIDUALS_LEFT_OUT,
       figures?.next_top_offset !== undefined &&
-        'Call again with this cursor and top_offset to read more rows of each breakdown.',
+        `Some lists have more rows: call again with this cursor and top_offset ${figures.next_top_offset}.`,
       tables?.notice,
     ]
       .filter(Boolean)
@@ -407,6 +526,7 @@ export const analyzeFundingTool = tool(NAME, {
 
     return {
       complete: breakdowns !== undefined,
+      fiscal_year: cohort.fiscalYear,
       cohort_total: shown.total,
       awards_read: shown.awardsRead,
       cursor: hasMore ? cohort.cursor : undefined,
@@ -416,7 +536,7 @@ export const analyzeFundingTool = tool(NAME, {
   },
 
   format: (result) => {
-    const { by_award_year, by_obligation_year, dataset, terminated } = result;
+    const { by_award_year, by_obligation_year, dataset, terminated, unsplit_awards } = result;
     const figures = joinFields([
       field('Obligated', dollars(result.obligated_total)),
       field('Of that not split by year', dollars(result.unallocated_amount)),
@@ -426,6 +546,7 @@ export const analyzeFundingTool = tool(NAME, {
     const parts = [
       joinFields([
         field('Complete', result.complete ? 'yes' : 'no'),
+        field('Fiscal year', result.fiscal_year?.toString()),
         field('Matching awards', String(result.cohort_total)),
         field('Awards read', String(result.awards_read)),
       ]),
@@ -434,6 +555,11 @@ export const analyzeFundingTool = tool(NAME, {
         joinFields([
           field('Terminated awards', String(terminated.award_count)),
           field('Obligated to them', dollars(terminated.obligated)),
+        ]),
+      unsplit_awards &&
+        joinFields([
+          field('Awards not split by year, left out', String(unsplit_awards.award_count)),
+          field('Obligated to them over their whole life', dollars(unsplit_awards.obligated)),
         ]),
       field('Unreadable awards, left out', result.unreadable_awards?.join(', ')),
       by_obligation_year && renderYears('By year of obligation', by_obligation_year),
@@ -444,6 +570,7 @@ export const analyzeFundingTool = tool(NAME, {
       result.by_program && renderPage('By managing program', result.by_program),
       result.by_awardee && renderPage('By awardee', result.by_awardee),
       result.by_state && renderPage('By state', result.by_state),
+      result.largest_awards && renderLargest(result.largest_awards),
       dataset &&
         joinFields([
           `**Canvas:** \`${dataset.canvas_id}\``,
@@ -490,22 +617,6 @@ function choosesSameAwards(a: NormalizedFilters, b: NormalizedFilters): boolean 
   return first === second;
 }
 
-/** Real numbers to narrow by, unless every match is in one directorate already. */
-function narrowingHint(
-  counts: CategoryCounts,
-  organizations: OrganizationList,
-): string | undefined {
-  if (counts.directorate.length < 2) return;
-  const list = counts.directorate
-    .toSorted((a, b) => b.count - a.count)
-    .map(
-      ({ count: awards, key }) =>
-        `${key === '' ? 'none given' : organizations.label(key).split(':', 1)[0]} ${count(awards)}`,
-    )
-    .join(', ');
-  return `${count(sumOfSizes(counts))} awards match and this tool totals at most 9,999. Split the set by start_date_from and start_date_to, which every award has, and add the results. By directorate: ${list}.`;
-}
-
 // --- SQL tables ----------------------------------------------------------------------------------
 
 /** The tables of a finished cohort while they can be queried, and what to say about them. */
@@ -546,8 +657,11 @@ async function tablesOf(
           'A SQL table of this analysis was dropped. Call nsf_analyze_funding again with its filters and no cursor to stage both anew.',
       };
   }
+  const { fiscalYear } = cohort;
   const notices = [
     'Use nsf_dataframe_describe, then nsf_dataframe_query, for other breakdowns.',
+    fiscalYear !== undefined &&
+      `The tables hold the whole life of each award, so for fiscal ${fiscalYear} alone filter ${obligationsTable} by fiscal_year = ${fiscalYear}.`,
     isMoved &&
       !call.isPaging &&
       'The canvas these tables were meant for expired, so they are on a new one.',
@@ -570,24 +684,22 @@ async function tablesOf(
 // --- Results -------------------------------------------------------------------------------------
 
 function toFigures(breakdowns: Breakdowns, { offset, size }: { offset: number; size: number }) {
-  const { byAwardee, byDivision, byProgram, byState } = breakdowns;
+  const { byAwardee, byDivision, byProgram, byState, largest } = breakdowns;
   const pageOf = (groups: Group[]) => ({
     group_count: groups.length,
     rows: groups.slice(offset, offset + size).map(toGroup),
   });
   const longest = Math.max(
-    ...[byAwardee, byDivision, byProgram, byState].map((groups) => groups.length),
+    ...[byAwardee, byDivision, byProgram, byState, largest].map((list) => list.length),
   );
   return {
     awards_totaled: breakdowns.awardsTotaled,
     unreadable_awards: breakdowns.unreadable,
     obligated_total: breakdowns.cents / 100,
-    unallocated_amount: breakdowns.unallocatedCents / 100,
+    unallocated_amount: toDollars(breakdowns.unallocatedCents),
+    unsplit_awards: breakdowns.unsplit && toAwardTotal(breakdowns.unsplit),
     median_obligated: toDollars(breakdowns.medianCents),
-    terminated: {
-      award_count: breakdowns.terminated.awardCount,
-      obligated: breakdowns.terminated.cents / 100,
-    },
+    terminated: toAwardTotal(breakdowns.terminated),
     by_obligation_year: breakdowns.byObligationYear.map(toYear),
     by_award_year: breakdowns.byAwardYear.map(toYear),
     by_directorate: breakdowns.byDirectorate.map(toGroup),
@@ -596,9 +708,25 @@ function toFigures(breakdowns: Breakdowns, { offset, size }: { offset: number; s
     by_program: pageOf(byProgram),
     by_awardee: pageOf(byAwardee),
     by_state: pageOf(byState),
+    largest_awards: {
+      award_count: largest.length,
+      rows: largest.slice(offset, offset + size).map((award) => ({
+        id: award.id,
+        title: award.title,
+        awardee: award.awardee,
+        award_date: award.awardDate,
+        obligated: award.cents / 100,
+        terminated: award.terminated,
+      })),
+    },
     next_top_offset: longest > offset + size ? offset + size : undefined,
   } satisfies Partial<Output>;
 }
+
+const toAwardTotal = ({ awardCount: awards, cents }: Breakdowns['terminated']) => ({
+  award_count: awards,
+  obligated: cents / 100,
+});
 
 const toGroup = ({ awardCount: awards, cents, key, label }: Group) => ({
   key,
@@ -612,44 +740,6 @@ const toYear = ({ awardCount: awards, cents, fiscalYear }: YearTotal) => ({
   obligated: cents / 100,
   award_count: awards,
 });
-
-function finishedNotices(cohort: Cohort, breakdowns: Breakdowns): (string | false)[] {
-  const { applied, noMatchHints } = cohort.filters;
-  const shown = cohort.shownCounts;
-  if (shown.total === 0) return ['No awards match.', ...noMatchHints];
-  const { coFunded, undatedCount, unreadable } = breakdowns;
-  return [
-    applied.person_last_name !== undefined &&
-      'Matches are by name and can mix different people, so this is not yet the total of one person; narrow it by awardee or division.',
-    unreadable.length > 0 &&
-      `${awards(unreadable.length)} left out of every figure, because NSF's money field could not be read: ${unreadable.join(', ')}. See ${unreadable.length === 1 ? 'it' : 'each'} at its nsf.gov award page.`,
-    (applied.award_date_from ?? applied.award_date_to) !== undefined &&
-      'These totals are the whole-life money of awards dated in that window. by_obligation_year covers only those awards, so a fiscal year in it is complete only when the window starts six fiscal years earlier and runs through today.',
-    coFunded.awardCount > 0 &&
-      `${count(coFunded.awardCount)} of these awards (${compactDollars(coFunded.cents / 100)}) ${coFunded.awardCount === 1 ? 'is' : 'are'} managed by another program and only co-funded by ${isOneProgram(applied) ? 'this one' : 'the ones in programs'}; by_program shows them.`,
-    undatedCount > 0 && `${awards(undatedCount)} missing from by_award_year, having no award date.`,
-    cohort.isOffCount &&
-      `NSF's list changed or its count was off while this was read: ${count(shown.awardsRead)} of ${count(shown.total)} awards were read.`,
-  ];
-}
-
-const isOneProgram = ({ programs = [] }: AppliedFilters) =>
-  programs.filter(({ kind }) => kind === 'program').length === 1;
-
-const count = (value: number) => value.toLocaleString('en-US');
-
-/** `1 award is`, `2 awards are`. */
-const awards = (value: number) => (value === 1 ? '1 award is' : `${count(value)} awards are`);
-
-/** `$63.5M`. */
-function compactDollars(amount: number): string {
-  return amount.toLocaleString('en-US', {
-    currency: 'USD',
-    maximumFractionDigits: 1,
-    notation: 'compact',
-    style: 'currency',
-  });
-}
 
 // --- Markdown ------------------------------------------------------------------------------------
 
@@ -684,7 +774,23 @@ function renderGroups(title: string, groups: OutputGroup[], groupCount = groups.
   );
 }
 
-/** A heading with its table, whose last two columns are amounts and counts. */
-function renderFigures(heading: string, columns: string[], rows: string[][]): string {
-  return rows.length === 0 ? heading : `${heading}\n\n${renderTable(columns, rows, 2)}`;
+function renderLargest({ award_count, rows }: NonNullable<Output['largest_awards']>): string {
+  return renderFigures(
+    `**Largest awards** (awards: ${award_count})`,
+    ['Award', 'Title', 'Awardee', 'Award date', 'Terminated', 'Obligated'],
+    rows.map((award) => [
+      escapeMarkdownInline(award.id),
+      escapeMarkdownInline(award.title ?? ''),
+      escapeMarkdownInline(award.awardee ?? ''),
+      award.award_date ?? '',
+      award.terminated ? 'yes' : 'no',
+      dollars(award.obligated),
+    ]),
+    1,
+  );
+}
+
+/** A heading with its table, whose last `figures` columns are amounts and counts. */
+function renderFigures(heading: string, columns: string[], rows: string[][], figures = 2): string {
+  return rows.length === 0 ? heading : `${heading}\n\n${renderTable(columns, rows, figures)}`;
 }

@@ -15,6 +15,7 @@ import { Cohort } from '@/services/cohort/cohort.js';
 import {
   type AnalysisInput,
   type AnalysisOutput,
+  bareAwards,
   figuresOf,
   nsfSends,
   rawAwards,
@@ -22,7 +23,7 @@ import {
   worth,
 } from '../helpers/analysis.js';
 import { type RawAward, rawAward, rawFellow } from '../helpers/award-rows.js';
-import { useFakeNsf } from '../helpers/fake-nsf.js';
+import { REFINE, useFakeNsf } from '../helpers/fake-nsf.js';
 import {
   analyzeWithSql,
   type CallContext,
@@ -247,6 +248,38 @@ describe('the tables', () => {
     expect(output.terminated).toEqual({ award_count: 1, obligated: 74_999.25 });
   });
 
+  it('are one pair for a set in windows, with every award once', async () => {
+    nsf.answerAll(REFINE, () => new Response('', { status: 404 }));
+    // Award 1 gets $1, award 2 $2, and so on.
+    nsfSends(
+      nsf,
+      bareAwards(10_400, (index) => worth(index + 1)),
+      { isDated: true },
+    );
+    const { output } = await analyzeWithSql(FILTERS);
+    const { awards_table: awards, canvas_id, obligations_table: obligations } = datasetOf(output);
+    expect(await describeCanvas(canvas_id)).toMatchObject({ output: { tables: { length: 2 } } });
+    const [row] = await rowsOf(
+      canvas_id,
+      `SELECT COUNT(*) AS n, COUNT(DISTINCT id) AS ids, SUM(obligated_amount) AS total, SUM((year(start_date) = 1990)::INT) AS early, (SELECT COUNT(DISTINCT award_id) FROM ${obligations}) AS split FROM ${awards}`,
+    );
+    expect(row).toEqual({
+      early: '4160',
+      ids: '10400',
+      n: '10400',
+      split: '10400',
+      total: 54_085_200,
+    });
+    // Each amount is on the award it belongs to.
+    expect(
+      await rowsOf(
+        canvas_id,
+        `SELECT COUNT(*) AS n FROM ${awards} WHERE obligated_amount <> id::INT - 2399999`,
+      ),
+    ).toEqual([{ n: '0' }]);
+    await expectTablesToMatch(output);
+  });
+
   it('leave out the awards that no figure counts', async () => {
     nsfSends(nsf, LEDGER);
     const { output } = await analyzeWithSql(FILTERS);
@@ -260,6 +293,67 @@ describe('the tables', () => {
       `SELECT DISTINCT award_id AS id FROM ${obligations} ORDER BY id`,
     );
     expect(ids).toEqual(['2400001', '2400002', '2400003', '2400005'].map((id) => ({ id })));
+  });
+
+  it('of one fiscal year hold the awards it counts, with their whole lives', async () => {
+    nsfSends(nsf, LEDGER, { isDated: true });
+    const { output, text } = await analyzeWithSql({ ...FILTERS, fiscal_year: 2025 });
+    const { awards_table: awards, canvas_id, obligations_table: obligations } = datasetOf(output);
+    expect(output).toMatchObject({
+      awards_totaled: 3,
+      obligated_total: 380_000.7,
+      unreadable_awards: ['2400006'],
+      unsplit_awards: { award_count: 1, obligated: 40_000 },
+    });
+    expect(
+      await rowsOf(canvas_id, `SELECT id, obligated_amount FROM ${awards} ORDER BY id`),
+    ).toEqual([
+      { id: '2400001', obligated_amount: 500_000.3 },
+      { id: '2400002', obligated_amount: 100_000.5 },
+      { id: '2400003', obligated_amount: 74_999.25 },
+    ]);
+    expect(
+      await rowsOf(
+        canvas_id,
+        `SELECT fiscal_year, COUNT(*) AS n FROM ${obligations} GROUP BY 1 ORDER BY 1`,
+      ),
+    ).toEqual([
+      { fiscal_year: 2024, n: '1' },
+      { fiscal_year: 2025, n: '3' },
+      { fiscal_year: 2026, n: '1' },
+    ]);
+
+    // The notice says how to get the figures of the year, and it works.
+    const advice = `The tables hold the whole life of each award, so for fiscal 2025 alone filter ${obligations} by fiscal_year = 2025.`;
+    expect(output.notice).toContain(`${READY} ${advice}`);
+    expect(unescapeMarkdown(text)).toContain(advice);
+    const [row] = await rowsOf(
+      canvas_id,
+      `SELECT SUM(amount) AS amount FROM ${obligations} WHERE fiscal_year = 2025`,
+    );
+    expect(cents(row?.amount)).toBe(cents(output.obligated_total));
+
+    const { output: described, text: shown } = await describeCanvas(canvas_id);
+    for (const { cohort } of described.tables)
+      expect(cohort).toMatchObject({
+        awards_read: 6,
+        fiscal_year: 2025,
+        obligated_total: 380_000.7,
+      });
+    expect(unescapeMarkdown(shown)).toContain(
+      '**Obligated:** $380,000.70 · **In fiscal year:** 2025 ·',
+    );
+  });
+
+  it('are none, and no word of SQL is said, when no award has money in the year', async () => {
+    nsfSends(nsf, LEDGER, { isDated: true });
+    const registrations = onRegistration(() => undefined);
+    const { output } = await analyzeWithSql({ ...FILTERS, fiscal_year: 2022 });
+    expect(output).toMatchObject({ awards_totaled: 0, complete: true, fiscal_year: 2022 });
+    expect(output).not.toHaveProperty('dataset');
+    expect(output.notice).not.toMatch(/dataframe|SQL|tables/);
+    expect(registrations).not.toHaveBeenCalled();
+    expect(await canvasCount()).toBe(0);
   });
 
   it('hold NULL for an award without a figure, which the median counts as 0', async () => {

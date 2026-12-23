@@ -1,13 +1,15 @@
 /**
- * @fileoverview Reads the pages of a cohort, three at a time, for as long as a call has time. Pages
- * are sized by how fast the last one arrived, because rows differ in size more than NSF does in
- * speed.
+ * @fileoverview Finds the lists of a cohort and reads their pages, three at a time, for as long as a
+ * call has time. Pages are sized by how fast the last one arrived, because rows differ in size more
+ * than NSF does in speed.
  * @module services/cohort/cohort-reader
  */
 
 import { McpError } from '@cyanheads/mcp-ts-core/errors';
 import type { AwardRequest, NsfCall, NsfClient } from '@/services/nsf/nsf-client.js';
-import type { Cohort, PageRange } from './cohort.js';
+import type { PageRange } from './award-list.js';
+import type { Cohort } from './cohort.js';
+import type { CountMatches } from './start-windows.js';
 
 const PAGES_AT_ONCE = 3;
 /** Rows in a page before any page has shown how fast they come. */
@@ -16,13 +18,17 @@ const SMALLEST_PAGE = 10;
 const LARGEST_PAGE = 500;
 /** How long a page should take. */
 const PAGE_MS = 10_000;
-/** No page starts this close to the end of the call. */
+/** No page and no count starts this close to the end of the call. */
 const LAST_START_MS = 10_000;
+/** How often a call looks for the lists of a set: at first, and after a page showed that one has to be cut. */
+const MOST_COUNTS = 2;
 /** Pages are sized to end this long before the call does. */
 const MARGIN_MS = 5_000;
 
-/** Where pages come from: the NSF client, or a stand-in with its behavior. */
-export type PageSource = Pick<NsfClient, 'readCohortPage'>;
+/** Where counts and pages come from: the NSF client, or a stand-in with its behavior. */
+export type PageSource = Pick<NsfClient, 'readAwards' | 'readCohortPage'>;
+
+const reasonOf = (error: unknown) => (error instanceof McpError ? error.data?.reason : undefined);
 
 /** Reads cohorts from one source, on one clock. */
 export class CohortReader {
@@ -35,15 +41,17 @@ export class CohortReader {
   }
 
   /**
-   * Reads until nothing is left to take, time runs out, or a page fails; then no page of this call
-   * is still under way. Resolves to the number of awards that arrived.
-   * @throws the failure of a page when no award arrived, and the client's error when the caller has
-   * gone. Running out of time is not a failure.
+   * Counts a set that is too long for one list, then reads until nothing is left to take, time runs
+   * out, or a page fails; then no request of this call is still under way. Resolves to the number of
+   * awards that arrived: none from a set known to have an `excess` in its `windows`.
+   * @throws the failure of a count or a page when no award arrived, and the client's error when the
+   * caller has gone. Running out of time is not a failure.
    */
   async read(cohort: Cohort, call: NsfCall): Promise<number> {
     const startBy = call.deadlineAt - LAST_START_MS;
     const pages = new Set<Promise<void>>();
     let arrived = 0;
+    let counts = 0;
     let failure: unknown;
     let isStopped = false;
 
@@ -59,10 +67,7 @@ export class CohortReader {
           turn.range && {
             count: turn.range.end - turn.range.start,
             offset: turn.range.start,
-            parameters: [
-              ...cohort.filters.parameters.awards,
-              { name: 'sortKey', value: 'awardNumber' },
-            ],
+            parameters: [...turn.range.list.parameters, { name: 'sortKey', value: 'awardNumber' }],
           }
         );
       };
@@ -83,8 +88,7 @@ export class CohortReader {
           isStopped = true;
         }
       } catch (error) {
-        const reason = error instanceof McpError ? error.data?.reason : undefined;
-        if (reason === 'nsf_timeout') {
+        if (reasonOf(error) === 'nsf_timeout') {
           // It counts toward the pace, so the next page is smaller.
           if (turn.range) notePace(turn.range.end - turn.range.start);
           return;
@@ -99,6 +103,13 @@ export class CohortReader {
     cohort.readers += 1;
     try {
       for (;;) {
+        if (!cohort.isCounted && !isStopped && pages.size === 0 && counts < MOST_COUNTS) {
+          counts += 1;
+          await this.count(cohort, startBy, call).catch((error: unknown) => {
+            failure = error;
+            isStopped = true;
+          });
+        }
         while (
           !isStopped &&
           pages.size < PAGES_AT_ONCE &&
@@ -117,11 +128,25 @@ export class CohortReader {
 
     if (failure === undefined) return arrived;
     if (arrived === 0 || call.ctx.signal.aborted || !(failure instanceof McpError)) throw failure;
-    call.ctx.log.warning('Stopped reading a cohort because a page failed', {
+    call.ctx.log.warning('Stopped reading a cohort because a request failed', {
       arrived,
       reason: failure.data?.reason,
     });
     return arrived;
+  }
+
+  /** Looks for the lists of a cohort until they are found, it is too large, or time runs out. */
+  private async count({ windows }: Cohort, startBy: number, call: NsfCall): Promise<void> {
+    const count: CountMatches = async (parameters) => {
+      try {
+        return (await this.source.readAwards({ count: 0, parameters }, call)).total;
+      } catch (error) {
+        if (reasonOf(error) === 'nsf_timeout') return;
+        throw error;
+      }
+    };
+    while (!windows.lists() && !windows.excess && this.now() < startBy)
+      await windows.countRound(count);
   }
 }
 

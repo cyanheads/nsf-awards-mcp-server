@@ -14,7 +14,9 @@ const nsf = useFakeNsf();
 
 it('nsf_get_awards reads an award', async () => {
   nsf.answer(AWARDS, () => Response.json(awardsBody([rawAward()])));
-  const result = await succeed(() => runToolContract(getAwardsTool, { ids: ['2400001'] }));
+  const result = await succeed(() =>
+    runToolContract(getAwardsTool, { ids: ['NSF Award No. DMR\u20132400001'] }),
+  );
   expect(result.structuredContent).toMatchObject({
     awards: [{ id: '2400001', obligated_amount: 500_000, pi: 'Avery Q Lindqvist' }],
     deferred_ids: [],

@@ -5,12 +5,12 @@
  * @module tests/services/cohort/cohort-reader.test
  */
 
-import { requestCancelled } from '@cyanheads/mcp-ts-core/errors';
+import { requestCancelled, timeout } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, type MockContextLogger } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Cohort } from '@/services/cohort/cohort.js';
 import { CohortReader } from '@/services/cohort/cohort-reader.js';
-import { awardList, cohortOf, filtersOf } from '../../helpers/cohorts.js';
+import { awardList, awardsStarting, cohortOf, filtersOf } from '../../helpers/cohorts.js';
 import { failure, settle, succeed } from '../../helpers/fake-nsf.js';
 import { outage, SimulatedNsf, type Trouble } from '../../helpers/simulated-nsf.js';
 
@@ -279,7 +279,7 @@ describe('without a turn in the queue', () => {
     expect(elapsedMs).toBe(40_000);
     expect(nsf.pages).toHaveLength(3);
     expect(await other).toBe(0);
-    expect(cohort.take(500)).toEqual({ end: 300, start: 0 });
+    expect(cohort.take(500)).toMatchObject({ end: 300, start: 0 });
   });
 
   it('a continued call keeps what was read before', async () => {
@@ -306,7 +306,7 @@ describe('without a turn in the queue', () => {
     const waiting = read(cohort);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(nsf.pages).toHaveLength(3);
-    expect(cohort.take(1_000)).toEqual({ end: 1_000, start: 0 });
+    expect(cohort.take(1_000)).toMatchObject({ end: 1_000, start: 0 });
     await vi.runAllTimersAsync();
     expect(await Promise.all([other, waiting])).toEqual([0, 0]);
   });
@@ -537,6 +537,306 @@ describe('a caller who leaves', () => {
     await readToEnd(cohort, read);
     expect(cohort.finish()).toMatchObject({ awardsTotaled: 2_000 });
     expect(placesSent(nsf, 2_000)).toEqual(everyPlace(2_000));
+  });
+});
+
+describe('a set in windows of start dates', () => {
+  /** Two in five start in 1990, the others in 2010, so the set is 4,800 and 7,200. */
+  const TWO_WINDOWS = awardsStarting(12_000, (index) =>
+    index % 5 < 2 ? '1990-06-15' : '2010-06-15',
+  );
+  const EARLY = [{ name: 'startDateEnd', value: '07/01/2005' }];
+  const LATE = [{ name: 'startDateStart', value: '07/02/2005' }];
+  /** All start within a year, so it takes five rounds of two counts to halve them. */
+  const ONE_YEAR = awardsStarting(
+    12_000,
+    (index) => `2026-${String((index % 12) + 1).padStart(2, '0')}-01`,
+  );
+
+  function setUpWindows(list: SimulatedNsf['list'], msPerRow = 1) {
+    const { nsf, read } = setUp(0, msPerRow);
+    nsf.list = list;
+    const parameters = [{ input: 'aln', name: 'cfdaNumber', value: '47.050' }];
+    // NSF counts no further than 10,000.
+    const cohort = cohortOf(10_000, { filters: filtersOf({ aln: '47.050' }, parameters) });
+    return { cohort, nsf, parameters, read };
+  }
+  const askedAt = ({ counts }: SimulatedNsf) => counts.map((count) => count.askedAt);
+  const windowOf = (parameters: SimulatedNsf['counts'][number]['parameters']) =>
+    parameters.filter(({ name }) => name.startsWith('startDate'));
+
+  it('is counted, then read one window after the other under the same filters', async () => {
+    const { cohort, nsf, parameters, read } = setUpWindows(TWO_WINDOWS);
+    expect(await succeed(() => read(cohort))).toBe(12_000);
+    expect(nsf.counts.map((count) => count.parameters)).toEqual([
+      [...parameters, ...EARLY],
+      [...parameters, ...LATE],
+    ]);
+    const byWindow = Map.groupBy(nsf.pages, (page) =>
+      page.parameters.map(({ value }) => value).join(),
+    );
+    expect([...byWindow.keys()]).toEqual([
+      '47.050,07/01/2005,awardNumber',
+      '47.050,07/02/2005,awardNumber',
+    ]);
+    // Every place of each window once, and none past its end.
+    const places = [...byWindow.values()].map((pages) =>
+      pages.flatMap(({ count, offset }) =>
+        Array.from({ length: count }, (_, index) => offset + index),
+      ),
+    );
+    expect(places).toEqual([everyPlace(4_800), everyPlace(7_200)]);
+    expect(nsf.mostAtOnce).toBe(3);
+    expect(cohort.finish()).toMatchObject({ awardsTotaled: 12_000, cents: 600_000_000_000 });
+    expect(cohort).toMatchObject({ awardsRead: 12_000, isOffCount: false, total: 12_000 });
+  });
+
+  it('over several calls gets on with each, in whatever window it stopped', async () => {
+    const { cohort, nsf, read } = setUpWindows(TWO_WINDOWS, 27);
+    nsf.openMs = 500;
+    const progress: number[] = [];
+    const offsets: number[] = [];
+    while (!cohort.finish()) {
+      if (progress.length === 8) throw new Error('Still unfinished after 8 calls.');
+      offsets.push(nsf.pages.length);
+      const { elapsedMs } = await settle(() => read(cohort));
+      expect(elapsedMs).toBeLessThanOrEqual(50_000);
+      progress.push(cohort.awardsRead);
+      expect(cohort.total).toBe(12_000);
+    }
+    expect(progress).toEqual(progress.toSorted((a, b) => a - b));
+    expect(progress.at(-1)).toBe(12_000);
+    // The second call begins in the first window and the third in the second one.
+    const firstPages = offsets.map((index) => nsf.pages[index]!);
+    expect(firstPages.map((page) => windowOf(page.parameters))).toEqual([EARLY, EARLY, LATE]);
+    expect(firstPages.slice(1).every(({ offset }) => offset > 0)).toBe(true);
+    // The windows were looked for once.
+    expect(nsf.counts).toHaveLength(2);
+    expect(nsf.pages.reduce((sum, { count }) => sum + count, 0)).toBe(12_000);
+  });
+
+  it('is counted two windows at a time, so that slow counts leave time to read', async () => {
+    const { cohort, nsf, read } = setUpWindows(ONE_YEAR);
+    nsf.counting = () => ({ afterMs: 5_000 });
+    expect(await succeed(() => read(cohort))).toBe(12_000);
+    expect(askedAt(nsf)).toEqual([0, 0, 5, 5, 10, 10, 15, 15, 20, 20].map((at) => at * 1_000));
+    expect(nsf.pages[0]?.openedAt).toBe(25_000);
+  });
+
+  it('is counted two windows at a time also when both halves are too long', async () => {
+    // 11,000 awards start in each half, and searches need the third connection.
+    const { cohort, nsf, read } = setUpWindows(
+      awardsStarting(22_000, (index) => `${1983 + (index % 44)}-01-01`),
+    );
+    nsf.counting = () => ({ afterMs: 2_000 });
+    await settle(() => read(cohort));
+    expect(askedAt(nsf)).toEqual([0, 0, 2, 2, 4, 4].map((at) => at * 1_000));
+    expect(cohort.total).toBe(22_000);
+  });
+
+  it('starts no count after 40 s, and the next call goes on from there', async () => {
+    const { cohort, nsf, read } = setUpWindows(ONE_YEAR);
+    nsf.counting = () => ({ afterMs: 9_900 });
+    const first = await settle(() => read(cohort));
+    expect(first).toEqual({ elapsedMs: 49_500, outcome: { ok: true, value: 0 } });
+    expect(askedAt(nsf)).toEqual(
+      [0, 0, 9.9, 9.9, 19.8, 19.8, 29.7, 29.7, 39.6, 39.6].map((at) => Math.round(at * 1_000)),
+    );
+    // It was counted, but too late to read a page.
+    expect(cohort).toMatchObject({
+      awardsRead: 0,
+      hasUnread: true,
+      isCounted: true,
+      total: 12_000,
+    });
+    expect(nsf.pages).toEqual([]);
+    expect(await succeed(() => read(cohort))).toBe(12_000);
+    expect(nsf.counts).toHaveLength(10);
+  });
+
+  it('that a call could not count is not counted twice by the next', async () => {
+    const { cohort, nsf, read } = setUpWindows(ONE_YEAR);
+    nsf.counting = () => ({ afterMs: 20_000 });
+    const first = await settle(() => read(cohort));
+    // The third round would start at 40 s.
+    expect(first).toEqual({ elapsedMs: 40_000, outcome: { ok: true, value: 0 } });
+    expect(cohort).toMatchObject({ hasUnread: false, isCounted: false, total: 10_000 });
+    expect(cohort.finish()).toBeUndefined();
+    nsf.counting = () => ({ afterMs: 300 });
+    expect(await succeed(() => read(cohort))).toBe(12_000);
+    expect(nsf.counts).toHaveLength(10);
+    expect(new Set(nsf.counts.map(({ parameters }) => JSON.stringify(parameters))).size).toBe(10);
+  });
+
+  it('asks again for the one count that took too long, not for the other', async () => {
+    const { cohort, nsf, read } = setUpWindows(TWO_WINDOWS);
+    const slow = timeout('NSF did not finish answering in time.', { reason: 'nsf_timeout' });
+    nsf.counting = (index) => (index === 1 ? { afterMs: 21_000, error: slow } : { afterMs: 300 });
+    expect(await succeed(() => read(cohort))).toBe(12_000);
+    expect(nsf.counts.map(({ parameters }) => windowOf(parameters))).toEqual([EARLY, LATE, LATE]);
+    expect(askedAt(nsf)).toEqual([0, 0, 21_000]);
+  });
+
+  it('ends its call at 50 s when no count ever comes', async () => {
+    const { cohort, nsf, read } = setUpWindows(TWO_WINDOWS);
+    nsf.counting = () => ({ afterMs: 1_000_000 });
+    expect(await settle(() => read(cohort))).toEqual({
+      elapsedMs: 50_000,
+      outcome: { ok: true, value: 0 },
+    });
+    expect(cohort).toMatchObject({ isCounted: false, readers: 0 });
+  });
+
+  it('fails when NSF fails to count, and a later call goes on', async () => {
+    const { cohort, nsf, read } = setUpWindows(ONE_YEAR);
+    nsf.counting = (index) => ({ afterMs: 300, ...(index === 3 && { error: outage() }) });
+    expect(await failure(() => read(cohort))).toMatchObject({
+      data: { reason: 'nsf_unavailable' },
+    });
+    expect(cohort).toMatchObject({ isCounted: false, readers: 0 });
+    expect(nsf.counts).toHaveLength(4);
+    nsf.counting = () => ({ afterMs: 300 });
+    expect(await succeed(() => read(cohort))).toBe(12_000);
+    expect(nsf.counts).toHaveLength(11);
+  });
+
+  describe('that NSF counted wrong', () => {
+    const FIFTY_YEARS = awardsStarting(22_000, (index) => `${1976 + (index % 50)}-01-01`);
+
+    it.each<[string, number, number]>([
+      ['the first window at 0', 0, 0],
+      ['a window of the second round at 0', 2, 0],
+      ['a window of the second round far too low', 3, 700],
+    ])('%s is read whole all the same', async (_case, wrong, total) => {
+      const { cohort, nsf, read } = setUpWindows(FIFTY_YEARS);
+      nsf.counting = (index) => ({ afterMs: 300, ...(index === wrong && { total }) });
+      await readToEnd(cohort, read);
+      expect(cohort.finish()).toMatchObject({ awardsTotaled: 22_000 });
+      expect(cohort).toMatchObject({ awardsRead: 22_000, total: 22_000 });
+    });
+
+    it('at 0 in every window fails, and a later call counts again', async () => {
+      const { cohort, nsf, read } = setUpWindows(TWO_WINDOWS);
+      nsf.counting = () => ({ afterMs: 300, total: 0 });
+      expect(await failure(() => read(cohort))).toMatchObject({
+        data: { reason: 'nsf_unavailable' },
+      });
+      expect(cohort.finish()).toBeUndefined();
+      nsf.counting = () => ({ afterMs: 300 });
+      expect(await succeed(() => read(cohort))).toBe(12_000);
+    });
+
+    it('every time ends the call after the second, with what arrived', async () => {
+      const { cohort, nsf, read } = setUpWindows(FIFTY_YEARS);
+      nsf.counting = (index) => ({ afterMs: 300, ...(index > 1 && { total: 700 }) });
+      expect(await succeed(() => read(cohort))).toBeGreaterThan(0);
+      expect(cohort.finish()).toBeUndefined();
+      expect(cohort).toMatchObject({ isCounted: false, readers: 0 });
+      // Two for the whole set, two for its first half, and two for that half again.
+      expect(nsf.counts).toHaveLength(6);
+    });
+
+    it('keeps what arrived when the count that follows fails', async () => {
+      const { cohort, nsf, read } = setUpWindows(FIFTY_YEARS);
+      nsf.counting = (index) => ({
+        afterMs: 300,
+        ...(index === 0 && { total: 0 }),
+        ...(index > 3 && { error: outage() }),
+      });
+      const arrived = await succeed(() => read(cohort));
+      expect(arrived).toBeGreaterThan(0);
+      expect(cohort.finish()).toBeUndefined();
+      expect(cohort).toMatchObject({ isCounted: false, readers: 0 });
+      expect(cohort.awardsRead).toBeLessThanOrEqual(cohort.total);
+      nsf.counting = () => ({ afterMs: 300 });
+      await readToEnd(cohort, read);
+      expect(cohort).toMatchObject({ awardsRead: 22_000, total: 22_000 });
+    });
+  });
+
+  it('is cut only when it grows past the 10,000th award during the read', async () => {
+    const { cohort, nsf, read } = setUp(9_990);
+    const grown = awardsStarting(10_050, (index) => `${1976 + (index % 50)}-01-01`);
+    nsf.list = grown.slice(0, 9_990);
+    nsf.trouble = ({ offset }) => {
+      if (offset >= 5_000) nsf.list = grown;
+      return;
+    };
+    await readToEnd(cohort, read);
+    expect(cohort.finish()).toMatchObject({ awardsTotaled: 10_050 });
+    expect(cohort).toMatchObject({ awardsRead: 10_050, total: 10_050 });
+  });
+
+  it('stops counting at once for a caller who leaves', async () => {
+    const { cohort, nsf, read } = setUpWindows(ONE_YEAR);
+    nsf.counting = () => ({ afterMs: 4_000 });
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 6_000);
+    const { elapsedMs, outcome } = await settle(() =>
+      read(cohort, createMockContext({ signal: controller.signal })),
+    );
+    expect(outcome.ok).toBe(false);
+    expect(elapsedMs).toBe(6_000);
+    expect(cohort.readers).toBe(0);
+    expect(await succeed(() => read(cohort))).toBe(12_000);
+    // The two counts of the second round were under way.
+    expect(nsf.counts).toHaveLength(12);
+  });
+
+  it('is read by two calls that both had to wait for its windows', async () => {
+    const { cohort, nsf, read } = setUpWindows(TWO_WINDOWS, 5);
+    nsf.counting = (index) => ({ afterMs: 1_000 + index * 1_000 });
+    const calls = [read(cohort), read(cohort)];
+    expect(cohort.readers).toBe(2);
+    await vi.runAllTimersAsync();
+    const [first = 0, second = 0] = await Promise.all(calls);
+    expect(first + second).toBe(12_000);
+    expect(Math.min(first, second)).toBeGreaterThan(0);
+    expect(nsf.pages.reduce((sum, { count }) => sum + count, 0)).toBe(12_000);
+    expect(cohort.finish()).toMatchObject({ awardsTotaled: 12_000 });
+    expect(cohort.isOffCount).toBe(false);
+  });
+
+  it('of 25,000 awards is read to the end, and no page goes past the 10,000th of its window', async () => {
+    const { cohort, nsf, read } = setUpWindows(
+      awardsStarting(25_000, (index) => `${1976 + (index % 50)}-01-01`),
+    );
+    await readToEnd(cohort, read);
+    expect(cohort.finish()).toMatchObject({ awardsTotaled: 25_000, cents: 1_250_000_000_000 });
+    expect(cohort).toMatchObject({ awardsRead: 25_000, isOffCount: false, total: 25_000 });
+    for (const { count, offset } of nsf.pages) expect(offset + count).toBeLessThan(10_000);
+    expect(nsf.pages.reduce((sum, { count }) => sum + count, 0)).toBe(25_000);
+  });
+
+  it('that is too large is not read', async () => {
+    const { cohort, nsf, read } = setUpWindows(
+      awardsStarting(25_001, (index) => `${1976 + (index % 50)}-01-01`),
+    );
+    expect(await succeed(() => read(cohort))).toBe(0);
+    expect(cohort.windows.excess).toBe('set');
+    expect(nsf.pages).toEqual([]);
+    const asked = nsf.counts.length;
+    // Nor counted again when its cursor comes back.
+    expect(await succeed(() => read(cohort))).toBe(0);
+    expect(nsf.counts).toHaveLength(asked);
+  });
+
+  it.each<[string, number, string, number]>([
+    // The second window was not read yet, so the award comes with it, and with the first before.
+    ['from the first window to the second is counted once', 0, '2010-06-15', 12_000],
+    // The first window was read without it, and the second no longer has it.
+    ['from the second window to the first is missed', 11_999, '1990-06-15', 11_999],
+  ])('an award that moves %s, and the count is off', async (_case, index, startDate, totaled) => {
+    const { cohort, nsf, read } = setUpWindows(TWO_WINDOWS);
+    nsf.trouble = (page) => {
+      // The list changes as the first page of the second window opens.
+      if (windowOf(page.parameters)[0]?.name === 'startDateStart')
+        nsf.list = TWO_WINDOWS.with(index, { ...TWO_WINDOWS[index]!, startDate });
+      return;
+    };
+    await settle(() => read(cohort));
+    expect(cohort.finish()).toMatchObject({ awardsTotaled: totaled });
+    expect(cohort.isOffCount).toBe(true);
   });
 });
 

@@ -1,16 +1,17 @@
 /**
- * @fileoverview Property test: however the places of a list are handed out, given back, cut short,
- * and answered out of order, every award is read once and the result is that of the whole list.
+ * @fileoverview Property test: however the places of one list or several are handed out, given back,
+ * cut short, and answered out of order, every award is read once and the result is that of all of
+ * them in one list.
  * @module tests/services/cohort/cohort.property.test
  */
 
 import fc from 'fast-check';
 import { expect, it } from 'vitest';
+import type { PageRange } from '@/services/cohort/award-list.js';
 import { summarize } from '@/services/cohort/breakdowns.js';
-import type { PageRange } from '@/services/cohort/cohort.js';
 import { toCohortRow } from '@/services/nsf/award-mapper.js';
 import { awardRow, knownAwards } from '../../helpers/cohort-rows.js';
-import { cohortOf } from '../../helpers/cohorts.js';
+import { cohortOfLists, listName, nameOf } from '../../helpers/cohorts.js';
 
 const SEED = 20_261_222;
 
@@ -32,24 +33,36 @@ const step = fc.oneof(
 it('reads every award once, in whatever order its pages end', () => {
   let shortPages = 0;
   let failures = 0;
+  let split = 0;
   fc.assert(
     fc.property(
       // The list repeats these under new numbers until it holds `count` awards.
       knownAwards({ maxLength: 12, minLength: 1 }),
       fc.integer({ max: 60, min: 1 }),
+      // The list each award is in, so that lists are of any size and have no order between them.
+      fc.array(fc.nat(3), { maxLength: 12, minLength: 1 }),
       fc.infiniteStream(step),
-      (awards, count, steps) => {
+      (awards, count, places, steps) => {
         const rows = awards.map(({ raw }) => awardRow(raw));
         const list = Array.from({ length: count }, (_, index) => ({
           ...rows[index % rows.length]!,
           id: String(2_400_000 + index),
         }));
         fc.pre(list.filter(({ money }) => !money).length <= list.length / 2);
-        const cohort = cohortOf(list.length);
+        const lists = Array.from({ length: Math.max(...places) + 1 }, (_, name) =>
+          list.filter((_award, index) => places[index % places.length] === name),
+        );
+        if (lists.filter(({ length }) => length > 0).length > 1) split += 1;
+        const cohort = cohortOfLists(...lists.map(({ length }) => length));
+        const awardsOf = (range: PageRange) =>
+          lists.find((_list, index) => listName(index) === nameOf(range.list.parameters)) ?? [];
         const underWay: PageRange[] = [];
-        const done = new Set<number>();
-        const placesOf = ({ end, start }: PageRange) =>
-          Array.from({ length: end - start }, (_, index) => start + index);
+        const done = new Set<string>();
+        /** Awards in the first `rows` places of a range, by number. */
+        const placesOf = (range: PageRange, rows = range.end - range.start) =>
+          awardsOf(range)
+            .slice(range.start, range.start + rows)
+            .map(({ id }) => id);
 
         while (done.size < list.length) {
           const { value: next } = steps.next();
@@ -57,15 +70,15 @@ it('reads every award once, in whatever order its pages end', () => {
             const range = cohort.take(next.size);
             if (!range) {
               // Nothing to hand out means that the pages under way hold all that is left.
-              const held = underWay.flatMap(placesOf);
+              const held = underWay.flatMap((range) => placesOf(range));
               expect(held).toHaveLength(list.length - done.size);
               continue;
             }
             const places = placesOf(range);
             expect(places.length).toBeGreaterThan(0);
             expect(places.length).toBeLessThanOrEqual(next.size);
-            expect(range.end).toBeLessThanOrEqual(list.length);
-            const taken = new Set([...done, ...underWay.flatMap(placesOf)]);
+            expect(places).toHaveLength(range.end - range.start);
+            const taken = new Set([...done, ...underWay.flatMap((held) => placesOf(held))]);
             expect(places.filter((place) => taken.has(place))).toEqual([]);
             underWay.push(range);
             continue;
@@ -74,10 +87,14 @@ it('reads every award once, in whatever order its pages end', () => {
           const [range] = underWay.splice(next.pick % underWay.length, 1) as [PageRange];
           expect(cohort.finish()).toBeUndefined();
           if ('rows' in next) {
-            const end = Math.min(range.end, range.start + next.rows);
-            if (end < range.end) shortPages += 1;
-            cohort.receive(range, { rows: list.slice(range.start, end), total: list.length });
-            for (const place of placesOf({ end, start: range.start })) done.add(place);
+            const rows = Math.min(range.end - range.start, next.rows);
+            if (rows < range.end - range.start) shortPages += 1;
+            const awards = awardsOf(range);
+            cohort.receive(range, {
+              rows: awards.slice(range.start, range.start + rows),
+              total: awards.length,
+            });
+            for (const place of placesOf(range, rows)) done.add(place);
           } else {
             failures += 1;
             cohort.putBack(range);
@@ -95,4 +112,5 @@ it('reads every award once, in whatever order its pages end', () => {
     { numRuns: 50, seed: SEED },
   );
   expect(Math.min(shortPages, failures)).toBeGreaterThan(50);
+  expect(split).toBeGreaterThan(20);
 });

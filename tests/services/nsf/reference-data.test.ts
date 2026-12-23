@@ -4,7 +4,14 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { BUNDLED_PROGRAMS, COUNTRIES, SIZE_BANDS, STATES } from '@/services/nsf/reference-data.js';
+import { countriesCalled } from '@/services/nsf/countries.js';
+import {
+  BUNDLED_PROGRAMS,
+  filedStates,
+  postalState,
+  SIZE_BANDS,
+  STATES,
+} from '@/services/nsf/reference-data.js';
 
 describe('states', () => {
   it('are the 50 states, the capital, and the eight territories and associated states', () => {
@@ -23,34 +30,16 @@ describe('states', () => {
   ])('%s is %s', (code, name) => {
     expect(STATES.get(code)).toBe(name);
   });
-});
 
-describe('countries', () => {
-  // In ISO 3166 each of these codes is another country, or none.
-  it.each([
-    ['AS', 'Australia'],
-    ['AU', 'Austria'],
-    ['BD', 'Bermuda'],
-    ['CH', 'China'],
-    ['CI', 'Chile'],
-    ['EI', 'Ireland'],
-    ['GM', 'Germany'],
-    ['IS', 'Israel'],
-    ['JA', 'Japan'],
-    ['KS', 'South Korea'],
-    ['NI', 'Nigeria'],
-    ['RS', 'Russia'],
-    ['SF', 'South Africa'],
-    ['SP', 'Spain'],
-    ['SW', 'Sweden'],
-    ['SZ', 'Switzerland'],
-    ['UK', 'United Kingdom'],
-  ])('use FIPS 10-4, where %s is %s', (code, name) => {
-    expect(COUNTRIES.get(code)).toBe(name);
-  });
-
-  it('name each country once', () => {
-    expect(new Set(COUNTRIES.values()).size).toBe(COUNTRIES.size);
+  it('that are US territories have a second code, the one NSF has for them as countries', () => {
+    const doubled = [...STATES.keys()].filter((state) => filedStates(state).length > 1);
+    expect(doubled).toEqual(['AS', 'GU', 'MP', 'PR', 'VI']);
+    for (const state of doubled) {
+      const [postal, filed = ''] = filedStates(state);
+      expect([postal, postalState(filed), postalState(state)]).toEqual([state, state, state]);
+      const territory = countriesCalled(STATES.get(state) ?? '');
+      expect(territory).toMatchObject([{ codes: filed, isUsTerritory: true }]);
+    }
   });
 });
 

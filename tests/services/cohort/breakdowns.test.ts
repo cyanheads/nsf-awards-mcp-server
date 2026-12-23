@@ -5,7 +5,12 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { type BreakdownScope, type Group, summarize } from '@/services/cohort/breakdowns.js';
+import {
+  type BreakdownScope,
+  type Group,
+  summarize,
+  totaledRows,
+} from '@/services/cohort/breakdowns.js';
 import { type RawAward, rawAward, rawFellow } from '../../helpers/award-rows.js';
 import { cohortRow } from '../../helpers/cohort-rows.js';
 
@@ -226,6 +231,27 @@ describe('a fiscal year', () => {
       { awardCount: 1, cents: 25, fiscalYear: 2024 },
       { awardCount: 1, cents: 100, fiscalYear: 2025 },
     ]);
+  });
+
+  it('does not count an award whose lines for it cancel out', () => {
+    const result = breakDown([
+      rawAward({
+        fundsObligated: ['FY 2024 = $9.00', 'FY 2025 = $5.00', 'FY 2025 = -$5.00'],
+        fundsObligatedAmt: '9',
+        id: '2400001',
+      }),
+      rawAward({ ...worth(7), id: '2400002' }),
+      rawAward({
+        fundsObligated: ['FY 2023 = $0.00', 'FY 2024 = $1.00', 'FY 2025 = -$0.50'],
+        fundsObligatedAmt: '1',
+        id: '2400003',
+      }),
+    ]);
+    expect(result.byObligationYear).toEqual([
+      { awardCount: 2, cents: 1_000, fiscalYear: 2024 },
+      { awardCount: 2, cents: 650, fiscalYear: 2025 },
+    ]);
+    expect(result).toMatchObject({ awardsTotaled: 3, cents: 1_650 });
   });
 
   it('comes from NSF’s lines, not from the date of the award', () => {
@@ -595,5 +621,238 @@ describe('co-funded awards', () => {
 
   it('are none when no program was asked for', () => {
     expect(breakDown(awards).coFunded).toEqual({ awardCount: 0, cents: 0 });
+  });
+});
+
+describe('one fiscal year', () => {
+  const awards = [
+    rawAward({ date: '09/30/2024', id: '2400001' }),
+    rawAward({
+      ...RIVERBEND,
+      awdSpAttnCode: '37',
+      date: '02/01/2025',
+      fundsObligated: ['FY 2025 = $80,000.00', 'FY 2026 = $10.00', 'FY 2025 = -$5,000.25'],
+      fundsObligatedAmt: '80000',
+      id: '2400002',
+    }),
+    // Its lines for 2025 cancel out.
+    rawAward({
+      fundsObligated: ['FY 2024 = $9.00', 'FY 2025 = $5.00', 'FY 2025 = -$5.00'],
+      fundsObligatedAmt: '9',
+      id: '2400003',
+    }),
+    rawAward({ fundsObligated: ['FY 2024 = $7.00'], fundsObligatedAmt: '7', id: '2400004' }),
+    // Two without a split by year: no lines, and lines that add up to more than the total.
+    rawAward({ fundsObligated: [], fundsObligatedAmt: '40000', id: '2400005' }),
+    rawAward({ fundsObligated: ['FY 2025 = $701.01'], fundsObligatedAmt: '700', id: '2400006' }),
+    rawAward({ fundsObligated: [], fundsObligatedAmt: '', id: '2400007' }),
+    // NSF took back more than it gave.
+    rawAward({
+      fundsObligated: ['FY 2020 = $5,000.00', 'FY 2025 = -$1,000.50'],
+      fundsObligatedAmt: '5000',
+      id: '2400008',
+    }),
+    rawAward({ fundsObligated: ['FY 2025: 900000'], id: '2400009' }),
+    rawFellow({ date: '', fundsObligated: ['FY 2025 = $138,000.00'], id: '2400010' }),
+  ];
+  const result = breakDown(awards, { fiscalYear: 2025, programs: new Set(['165000']) });
+
+  it('counts only its money, and only the awards that got some', () => {
+    expect(result).toMatchObject({
+      awardsTotaled: 4,
+      cents: 41_199_925,
+      coFunded: { awardCount: 1, cents: 7_499_975 },
+      // Half a cent between the middle two, $74,999.75 and $138,000.
+      medianCents: 10_649_988,
+      terminated: { awardCount: 1, cents: 7_499_975 },
+      undatedCount: 1,
+      unreadable: ['2400009'],
+    });
+    expect(result.byObligationYear).toEqual([
+      { awardCount: 4, cents: 41_199_925, fiscalYear: 2025 },
+    ]);
+    expect(result.byAwardYear).toEqual([
+      { awardCount: 2, cents: 19_899_950, fiscalYear: 2024 },
+      { awardCount: 1, cents: 7_499_975, fiscalYear: 2025 },
+    ]);
+  });
+
+  it('is what every group is ranked by', () => {
+    expect(figuresOf(result.byAwardee)).toEqual([
+      ['ABCDEFGHJKL1', 2, 19_899_950],
+      ['individuals', 1, 13_800_000],
+      ['ABCDEFGHJKL3', 1, 7_499_975],
+    ]);
+    expect(figuresOf(result.byState)).toEqual([
+      ['WA', 2, 19_899_950],
+      ['VT', 1, 13_800_000],
+      ['OR', 1, 7_499_975],
+    ]);
+    expect(figuresOf(result.byDivision)).toEqual([
+      ['06040000', 3, 33_699_950],
+      ['03040000', 1, 7_499_975],
+    ]);
+  });
+
+  it('keeps awards apart whose money has no year, with what they got in their whole life', () => {
+    expect(result.unsplit).toEqual({ awardCount: 2, cents: 4_070_000 });
+    expect(result.unallocatedCents).toBeUndefined();
+    // The same awards over their whole lives count that money themselves.
+    const wholeLife = breakDown(awards);
+    expect(wholeLife.unallocatedCents).toBe(4_070_000);
+    expect(wholeLife.unsplit).toBeUndefined();
+  });
+
+  it('hands over the awards it counts, with their whole-life money', () => {
+    const rows = totaledRows(awards.map(cohortRow), {
+      fiscalYear: 2025,
+      leavesOutPeople: false,
+      programs: new Set(),
+    });
+    expect(rows.map(({ id, money }) => [id, money.obligatedCents])).toEqual([
+      ['2400001', 50_000_000],
+      ['2400002', 7_500_975],
+      ['2400008', 399_950],
+      ['2400010', 13_800_000],
+    ]);
+  });
+
+  it('without money totals zero, and has no median and no year', () => {
+    const empty = breakDown(awards, { fiscalYear: 2019 });
+    expect(empty).toMatchObject({
+      awardsTotaled: 0,
+      byAwardee: [],
+      byAwardYear: [],
+      byObligationYear: [],
+      cents: 0,
+      undatedCount: 0,
+      unreadable: ['2400009'],
+      unsplit: { awardCount: 2, cents: 4_070_000 },
+    });
+    expect(empty.medianCents).toBeUndefined();
+  });
+
+  it('counts nobody in a district, also among the awards without a split', () => {
+    const fellow = rawFellow({ fundsObligated: [], fundsObligatedAmt: '9000', id: '2400011' });
+    const scope = { fiscalYear: 2025, leavesOutPeople: true };
+    expect(breakDown([...awards, fellow], scope)).toMatchObject({
+      awardsTotaled: 3,
+      cents: 27_399_925,
+      leftOutCount: 2,
+      unsplit: { awardCount: 2, cents: 4_070_000 },
+    });
+  });
+});
+
+describe('the largest awards', () => {
+  const idsOf = (raws: RawAward[], scope?: Partial<BreakdownScope>) =>
+    breakDown(raws, scope).largest.map(({ id }) => id);
+
+  it('run from the largest amount down, equal ones by award number', () => {
+    const raws = [
+      rawAward({ ...worth(5), id: '2400004' }),
+      rawAward({ ...worth(70), id: '2400003' }),
+      // NSF took it all back, and more than all of the next.
+      rawAward({ ...worth(0), id: '2400002' }),
+      rawAward({ fundsObligated: ['FY 2025 = -$1.00'], fundsObligatedAmt: '0', id: '2400001' }),
+      rawAward({ ...worth(5), id: '0400004' }),
+      rawAward({ fundsObligated: [], fundsObligatedAmt: '', id: '2400005' }),
+      rawAward({ ...worth(5), id: '64E5091' }),
+      rawAward({ ...worth(900), fundsObligatedAmt: 'pending', id: '2400006' }),
+      rawAward({ fundsObligated: [], fundsObligatedAmt: '60', id: '2400007' }),
+    ];
+    const order = [
+      '2400003',
+      '2400007',
+      '0400004',
+      '2400004',
+      '64E5091',
+      '2400002',
+      '2400005',
+      '2400001',
+    ];
+    expect(idsOf(raws)).toEqual(order);
+    expect(idsOf(raws.toReversed())).toEqual(order);
+  });
+
+  it('say what each is, and leave out what NSF lacks', () => {
+    const result = breakDown([
+      rawAward({
+        awdSpAttnCode: '37',
+        id: '2400001',
+        title: 'Reefs, write to reef@example.edu  or 206-555-0100',
+      }),
+      rawAward({ ...worth(9), date: '', id: '2400002', title: '' }),
+      rawAward({ ...worth(8), awardeeName: '', id: '2400003' }),
+      rawFellow({ ...worth(7), id: '2400004' }),
+    ]);
+    // `toEqual` takes an undefined field for an absent one, as JSON does.
+    expect(result.largest).toEqual([
+      {
+        awardDate: '2024-07-15',
+        awardee: 'Northfield State University',
+        cents: 50_000_000,
+        id: '2400001',
+        terminated: true,
+        title: 'Reefs, write to [email withheld] or [phone withheld]',
+      },
+      {
+        awardee: 'Northfield State University',
+        cents: 900,
+        id: '2400002',
+        terminated: false,
+      },
+      {
+        awardDate: '2024-07-15',
+        cents: 800,
+        id: '2400003',
+        terminated: false,
+        title: 'Coral reef recovery after bleaching',
+      },
+      {
+        awardDate: '2024-07-15',
+        cents: 700,
+        id: '2400004',
+        terminated: false,
+        title: 'Postdoctoral Research Fellowship in Biology',
+      },
+    ]);
+  });
+
+  it('are the 500 largest of a longer list, wherever they came', () => {
+    // Amounts of 1 to 1,201, scattered: 7 and 1,201 have no common factor.
+    const raws = Array.from({ length: 1_201 }, (_, index) =>
+      rawAward({ ...worth(1 + ((index * 7) % 1_201)), id: String(2_400_000 + index) }),
+    );
+    const { awardsTotaled, largest } = breakDown(raws);
+    expect(awardsTotaled).toBe(1_201);
+    expect(largest.map(({ cents }) => cents / 100)).toEqual(
+      Array.from({ length: 500 }, (_, index) => 1_201 - index),
+    );
+  });
+
+  it('of one fiscal year are ranked by its money', () => {
+    const raws = [
+      rawAward({
+        fundsObligated: ['FY 2020 = $9,000,000.00', 'FY 2025 = $3.00'],
+        fundsObligatedAmt: '9000003',
+        id: '2400001',
+      }),
+      rawAward({ ...worth(5), id: '2400002' }),
+      rawAward({ fundsObligated: ['FY 2020 = $80.00'], fundsObligatedAmt: '80', id: '2400003' }),
+      rawAward({ fundsObligated: [], fundsObligatedAmt: '7000', id: '2400004' }),
+    ];
+    expect(idsOf(raws)).toEqual(['2400001', '2400004', '2400003', '2400002']);
+    expect(
+      breakDown(raws, { fiscalYear: 2025 }).largest.map(({ cents, id }) => [id, cents]),
+    ).toEqual([
+      ['2400002', 500],
+      ['2400001', 300],
+    ]);
+  });
+
+  it('of a district name nobody', () => {
+    const raws = [rawAward({ id: '2400001' }), rawFellow({ id: '2400002' })];
+    expect(idsOf(raws, { leavesOutPeople: true })).toEqual(['2400001']);
   });
 });

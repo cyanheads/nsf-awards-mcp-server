@@ -3,15 +3,28 @@
  * @module tests/tools/get-awards.tool.test
  */
 
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { JsonRpcErrorCode, type McpError } from '@cyanheads/mcp-ts-core/errors';
+import {
+  createMockContext,
+  getEnrichment,
+  type MockContextLogger,
+  runToolContract,
+} from '@cyanheads/mcp-ts-core/testing';
 import { toolContractSuite } from '@cyanheads/mcp-ts-core/testing/vitest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAwardsTool } from '@/mcp-server/tools/definitions/get-awards.tool.js';
 import type { AwardDetail } from '@/services/nsf/award-mapper.js';
-import { awardsBody, type RawAward, rawAward, rawFellow } from '../helpers/award-rows.js';
+import {
+  awardsBody,
+  cutReport,
+  type RawAward,
+  rawAward,
+  rawFellow,
+  rawReport,
+} from '../helpers/award-rows.js';
 import {
   AWARDS,
+  failure,
   neverAnswer,
   notification,
   queryOf,
@@ -50,6 +63,11 @@ async function getAwards(ids: string[], include?: ('project_outcomes' | 'publica
   return { output, text: textOf(result) };
 }
 
+const UNREADABLE =
+  'Some entries are not award numbers. Send each as seven digits, such as 1420634, or with its division, such as DMR-1420634.';
+const UNKNOWN =
+  'Some numbers match no award. NSF lists only funded awards; search by title or awardee with nsf_search_awards.';
+
 /** Seven-digit award numbers from 2500000 up. */
 const numbers = (count: number) =>
   Array.from({ length: count }, (_, index) => String(2_500_000 + index));
@@ -74,12 +92,34 @@ describe('award numbers', () => {
     ['000c055', '000C055'],
     ['ASST_NON_64E5091_049', '64E5091'],
     ['https://www.nsf.gov/awardsearch/show-award/?AWD_ID=000C055', '000C055'],
+    ['DMR2400001', '2400001'],
+    ['NSF2400001', '2400001'],
+    ['BSF-2014279', '2014279'],
+    ['MR 0723032', '0723032'],
+    ['DMS-070769', '0070769'],
+    ['nsf23561', '0023561'],
+    ['GO-16300', '0016300'],
+    ['https://www.nsf.gov/awardsearch/showAward?AWD_ID=923988', '0923988'],
+    [
+      'https://www.nsf.gov/awardsearch/showAward?AWD_ID=2400001&amp;HistoricalAwards=false',
+      '2400001',
+    ],
+    ['https://www.nsf.gov/awardsearch/showAward?AWD_ID=2400001 (accessed May 5, 2026)', '2400001'],
   ])('%j is read as %s', async (id, number) => {
     nsfHolds([rawAward({ id: number })]);
     const { output } = await getAwards([id]);
     expect(queryOf(nsf.requests[0])).toMatchObject({ id: number, rpp: '1' });
     expect(output.awards.map((award) => award.id)).toEqual([number]);
     expect(output.not_found).toEqual([]);
+  });
+
+  it('and a section can each be sent as a lone string', async () => {
+    nsfHolds([rawAward({ id: '2400001' })]);
+    const input = { ids: 'DMR-2400001', include: 'publications' } as unknown as Parameters<
+      typeof runToolContract<typeof getAwardsTool>
+    >[1];
+    const result = await succeed(() => runToolContract(getAwardsTool, input));
+    expect(result.structuredContent).toMatchObject({ awards: [{ id: '2400001' }], not_found: [] });
   });
 
   it.each([
@@ -89,10 +129,14 @@ describe('award numbers', () => {
     '64E50911',
     '4437',
     '24000011',
-    '2400001 2400002',
+    '2400001 2400002 coral',
     'https://www.example.com/?AWD_ID=2400001',
     'https://www.nsf.gov/awardsearch/?AWD_ID=24000011',
     'R01-CA-2400001-02',
+    'BK2010045',
+    'HL103428',
+    '2400001-2400009',
+    'https://api.nsf.gov.example.com/services/v1/awards/2400001.json',
     '',
   ])('%j is not one, and NSF is not asked', async (id) => {
     const { output, text } = await getAwards([id]);
@@ -100,9 +144,24 @@ describe('award numbers', () => {
       awards: [],
       deferred_ids: [],
       not_found: [{ id, reason: 'not_an_award_number' }],
+      notice: UNREADABLE,
     });
     expect(text).toContain('not_an_award_number');
+    expect(unescapeMarkdown(text)).toContain(UNREADABLE);
     expect(nsf.requests).toHaveLength(0);
+  });
+
+  it.each([
+    ['DMR\u20132400001 and NSF Award No. 2400002', ['2400001', '2400002']],
+    ['DMS-24-00001; 2400002', ['2400001', '2400002']],
+    ['https://api.nsf.gov/services/v1/awards/2400001.json', ['2400001']],
+  ])('are read out of %j', async (id, expected) => {
+    nsfHolds(expected.map((number) => rawAward({ id: number })));
+    const { output } = await getAwards([id]);
+    expect(queryOf(nsf.requests[0]).id).toBe(expected.join(','));
+    expect(output.awards.map((award) => award.id)).toEqual(expected);
+    expect(output).toMatchObject({ deferred_ids: [], not_found: [] });
+    expect(output.notice).toBeUndefined();
   });
 
   it('come back in the order asked for, each once', async () => {
@@ -127,9 +186,7 @@ describe('award numbers', () => {
       { id: '9999999', reason: 'no_such_award' },
       { id: 'coral', reason: 'not_an_award_number' },
     ]);
-    expect(output.notice).toBe(
-      'Some numbers match no award. NSF lists only funded awards; search by title or awardee with nsf_search_awards.',
-    );
+    expect(output.notice).toBe(`${UNREADABLE} ${UNKNOWN}`);
     expect(text).toMatch(/9999999 \(no\\?_such\\?_award\)/);
     expect(text).toMatch(/coral \(not\\?_an\\?_award\\?_number\)/);
   });
@@ -164,7 +221,31 @@ describe('award numbers', () => {
     const { output } = await getAwards(['coral', ...ids, ...ids]);
     expect(output.awards).toHaveLength(75);
     expect(output.deferred_ids).toEqual([]);
-    expect(output.notice).toBeUndefined();
+    expect(output.notice).toBe(UNREADABLE);
+  });
+
+  it('are counted, not entries, toward the first 75', async () => {
+    const ids = numbers(80);
+    nsfHolds(ids.map((id) => rawAward({ id })));
+    const { output } = await getAwards([ids.join(', ')]);
+    expect(output.awards.map(({ id }) => id)).toEqual(ids.slice(0, 75));
+    expect(output.deferred_ids).toEqual(ids.slice(75));
+    expect(output.not_found).toEqual([]);
+  });
+
+  it('in one entry can be more than a second call takes as entries', async () => {
+    const ids = numbers(1_076);
+    nsfHolds(ids.map((id) => rawAward({ id })));
+    const full = await getAwards([ids.slice(0, 1_075).join(' ')]);
+    expect(full.output.deferred_ids).toHaveLength(1_000);
+    expect(full.output.notice).toBe(
+      'Read the first 75 numbers; call again with deferred_ids for the rest.',
+    );
+    const over = await getAwards([ids.join(' ')]);
+    expect(over.output.deferred_ids).toHaveLength(1_001);
+    expect(over.output.notice).toBe(
+      'Read the first 75 numbers; call again with deferred_ids, 1,000 at a time, for the rest.',
+    );
   });
 
   it('NSF leaves off a short page are deferred, never called unknown', async () => {
@@ -190,6 +271,157 @@ describe('award numbers', () => {
     const { output } = await getAwards(numbers(1_000));
     expect(output.not_found).toHaveLength(75);
     expect(output.deferred_ids).toHaveLength(925);
+  });
+});
+
+describe('a number that might be another award', () => {
+  const check = (readings: string) => `Check that these are the awards you meant: ${readings}.`;
+
+  it.each([
+    ['923988', '923988 read as 0923988'],
+    ['BSF-2014279', 'BSF-2014279 read as 2014279'],
+    ['dbio-722538', 'dbio-722538 read as 0722538'],
+    ['nsf23561', 'nsf23561 read as 0023561'],
+    ['NSF Award No.  923988', 'NSF Award No. 923988 read as 0923988'],
+  ])('is named with what was sent: %j', async (id, reading) => {
+    nsfHolds([rawAward({ id: reading.slice(-7) })]);
+    const { output, text } = await getAwards([id]);
+    expect(output.awards.map((award) => award.id)).toEqual([reading.slice(-7)]);
+    expect(output.notice).toBe(check(reading));
+    expect(unescapeMarkdown(text)).toContain(check(reading));
+  });
+
+  it.each([
+    ['another division', 'DGE-114747', { dirAbbr: 'EDU', divAbbr: 'EES' }, ' (EES)'],
+    ['a division beside a program', 'CAREER DGE-114747', { divAbbr: 'EES' }, ' (EES)'],
+    ['its own division', 'DGE-114747', { dirAbbr: 'EDU', divAbbr: 'DGE' }, ''],
+    ['its own directorate', 'EDU-114747', { dirAbbr: 'EDU', divAbbr: 'EES' }, ''],
+    ['two divisions, one its own', 'CNS/DGE-114747', { divAbbr: 'DGE' }, ''],
+    ['a division NSF renamed', 'HRD-114747', { divAbbr: 'EES' }, ''],
+    ['a division when NSF gives none', 'DGE-114747', { dirAbbr: '', divAbbr: '' }, ''],
+  ])('sent with the letters of %s: %j', async (_name, id, offices, division) => {
+    nsfHolds([rawAward({ id: '0114747', ...offices })]);
+    const { output } = await getAwards([id]);
+    expect(output.notice).toBe(check(`${id} read as 0114747${division}`));
+  });
+
+  it("is named when another funder prints its grants with NSF's letters", async () => {
+    nsfHolds([rawAward({ divAbbr: 'CCF', id: '1114791' })]);
+    const { output } = await getAwards(['OPP1114791']);
+    expect(output.notice).toBe(check('OPP1114791 read as 1114791 (CCF)'));
+  });
+
+  it("is not one of seven digits with NSF's letters, whatever its division", async () => {
+    nsfHolds([rawAward({ divAbbr: 'MRS', id: '1420634' })]);
+    const { output } = await getAwards(['DMR-1420634', 'OPP-1420634', '1420634']);
+    expect(output.awards).toHaveLength(1);
+    expect(output.notice).toBeUndefined();
+  });
+
+  it('is named once for each way it was sent, in the place of the first', async () => {
+    nsfHolds([rawAward({ id: '0923988' }), rawAward({ id: '2400002' })]);
+    const { output } = await getAwards(['0923988', '2400002', '923988', 'XY-0923988', '923988']);
+    expect(output.awards.map(({ id }) => id)).toEqual(['0923988', '2400002']);
+    expect(output.notice).toBe(check('923988 read as 0923988, XY-0923988 read as 0923988'));
+  });
+
+  it('is only unknown when NSF has no such award', async () => {
+    nsfHolds([]);
+    const { output } = await getAwards(['DMS-070769']);
+    expect(output.not_found).toEqual([{ id: '0070769', reason: 'no_such_award' }]);
+    expect(output.notice).toBe(UNKNOWN);
+  });
+
+  it('is told in order with entries that are unreadable, unknown, and not read yet', async () => {
+    const ids = numbers(73);
+    nsfHolds([...ids.map((id) => rawAward({ id })), rawAward({ id: '0923988' })]);
+    const { output } = await getAwards([
+      '923988',
+      'coral',
+      '9999999',
+      ...ids,
+      'BSF-2014279',
+      'DGE-114747',
+    ]);
+    expect(output.awards).toHaveLength(74);
+    expect(output.deferred_ids).toEqual(['2014279', '0114747']);
+    expect(output.not_found).toEqual([
+      { id: '9999999', reason: 'no_such_award' },
+      { id: 'coral', reason: 'not_an_award_number' },
+    ]);
+    expect(output.notice).toBe(
+      `Read the first 75 numbers; call again with deferred_ids for the rest. ${check('923988 read as 0923988')} ${UNREADABLE} ${UNKNOWN}`,
+    );
+  });
+
+  it('is not named when NSF left it off a short page', async () => {
+    nsfHolds([rawAward({ id: '2400001' }), rawAward({ id: '0923988' })], 1);
+    const { output } = await getAwards(['2400001', '923988']);
+    expect(output.deferred_ids).toEqual(['0923988']);
+    expect(output.notice).toBe(
+      'NSF sent only part of this batch; call again with deferred_ids for the rest.',
+    );
+  });
+});
+
+describe('a link with other numbers behind it', () => {
+  const LINK = 'https://www.nsf.gov/awardsearch/showAward?AWD_ID=2400001';
+  const other = (numbers: string) =>
+    `Other numbers follow the link to ${numbers}, and only the linked award was read. Send any other award number as its own entry.`;
+
+  it('gives the linked award and says that the others were not read', async () => {
+    nsfHolds([rawAward({ id: '2400001' })]);
+    const { output, text } = await getAwards([
+      `${LINK}, 2415 Eisenhower Avenue, Alexandria, VA 22314`,
+    ]);
+    expect(output.awards.map((award) => award.id)).toEqual(['2400001']);
+    expect(output.not_found).toEqual([]);
+    expect(output.notice).toBe(other('2400001'));
+    expect(unescapeMarkdown(text)).toContain(other('2400001'));
+  });
+
+  it('is named once, after a doubtful reading, and never with its text', async () => {
+    nsfHolds([rawAward({ id: '2400001' }), rawAward({ id: '0923988' })]);
+    const { output } = await getAwards([
+      `${LINK} instead of 1454151?`,
+      `${LINK} or 723495`,
+      'https://www.nsf.gov/awardsearch/showAward?AWD_ID=923988, alindqvist@example.edu, 22314',
+    ]);
+    expect(output.awards.map((award) => award.id)).toEqual(['2400001', '0923988']);
+    expect(output.notice).toBe(
+      `Check that these are the awards you meant: 923988 read as 0923988. ${other('2400001, 0923988')}`,
+    );
+  });
+});
+
+describe('an entry that is no number', () => {
+  const CONTACT = 'Avery Lindqvist, alindqvist@example.edu, 206-555-0100';
+
+  it('comes back as sent, and reaches no log, error, or notice', async () => {
+    const ctx = createMockContext({ errors: getAwardsTool.errors });
+    const run = () => getAwardsTool.handler({ ids: [CONTACT, '2400001'], include: [] }, ctx);
+    nsf.answer(AWARDS, () => Response.json(awardsBody([rawAward({ startDate: 'unreadable' })])));
+    nsf.answerAll(AWARDS, () => webPage(503));
+
+    const { not_found } = await succeed(run);
+    expect(not_found).toEqual([{ id: CONTACT, reason: 'not_an_award_number' }]);
+    expect(getEnrichment(ctx)).toEqual({ notice: UNREADABLE });
+
+    const error = await failure(run);
+    const logged = (ctx.log as MockContextLogger).calls;
+    expect(logged.length).toBeGreaterThan(0);
+    const { data, message } = error as McpError;
+    expect(JSON.stringify([logged, data, message])).not.toMatch(/lindqvist|555-0100/i);
+  });
+
+  it('is never quoted from a link that is short of digits', async () => {
+    nsfHolds([rawAward({ id: '0923988' })]);
+    const { output } = await getAwards([
+      'https://www.nsf.gov/alindqvist@example.edu?AWD_ID=923988',
+    ]);
+    expect(output.notice).toBe(
+      'Check that these are the awards you meant: 923988 read as 0923988.',
+    );
   });
 });
 
@@ -416,6 +648,119 @@ describe('content[]', () => {
     const { text } = await getAwards(ids);
     const afterRecords = text.slice(text.lastIndexOf('### '));
     expect(afterRecords).toMatch(/2500000 \(no\\?_such\\?_award\)[\s\S]*2500075/);
+  });
+});
+
+describe('an outcomes report that NSF cut', () => {
+  const NONE = 'None of these awards has an outcomes report yet.';
+  const HEADING = '**Project outcomes report (cut off by NSF)**';
+  const reports = {
+    cut: cutReport(rawReport(`<p>${'Reefs recover. '.repeat(400)}</p>`)),
+    emptied: cutReport(rawReport(`<!--${'mso '.repeat(1_200)}--><p>Reefs recover.</p>`)),
+    whole: rawReport('<p>Corals <b>recover</b>.</p>'),
+  };
+  /** Awards 2400001, 2400002, and so on with these reports, asked for together. */
+  async function getReports(
+    kinds: (keyof typeof reports | 'none')[],
+    include?: ('project_outcomes' | 'publications')[],
+  ) {
+    const rows = kinds.map((kind, index) =>
+      rawAward({
+        id: String(2_400_001 + index),
+        ...(kind !== 'none' && { projectOutComesReport: reports[kind] }),
+      }),
+    );
+    nsfHolds(rows);
+    return getAwards(
+      rows.map(({ id }) => String(id)),
+      include,
+    );
+  }
+
+  it('is marked, headed, and named in one notice', async () => {
+    const { output, text } = await getReports(['cut', 'whole', 'cut'], ['project_outcomes']);
+    const notice =
+      'NSF cut off the outcomes report of 2400001, 2400003; its API does not have the rest.';
+    expect(output.notice).toBe(notice);
+    expect(unescapeMarkdown(text)).toContain(notice);
+    expect(output.awards.map((award) => award.project_outcomes_cut_by_nsf)).toEqual([
+      true,
+      undefined,
+      true,
+    ]);
+    expect(output.awards[1]).not.toHaveProperty('project_outcomes_cut_by_nsf');
+    expect(text.split(HEADING)).toHaveLength(3);
+    expect(text.split('**Project outcomes report**')).toHaveLength(2);
+    expect(text).toMatch(/\(cut off by NSF\)\*\*\n\n> Reefs recover\./);
+  });
+
+  it('is marked and headed with no text left, and not called missing', async () => {
+    const { output, text } = await getReports(['emptied'], ['project_outcomes']);
+    expect(output.awards[0]).toMatchObject({
+      has_project_outcomes: false,
+      project_outcomes_cut_by_nsf: true,
+    });
+    expect(output.awards[0]).not.toHaveProperty('project_outcomes');
+    expect(output.notice).toBe(
+      'NSF cut off the outcomes report of 2400001; its API does not have the rest.',
+    );
+    expect(text).toContain(HEADING);
+  });
+
+  it.each([
+    [['emptied', 'none'], ['2400001']],
+    [['none', 'cut'], ['2400002']],
+    [
+      ['cut', 'emptied', 'whole', 'none'],
+      ['2400001', '2400002'],
+    ],
+  ] as const)('is the only thing said of %j', async (kinds, cut) => {
+    const { output } = await getReports([...kinds], ['project_outcomes']);
+    expect(output.notice).toBe(
+      `NSF cut off the outcomes report of ${cut.join(', ')}; its API does not have the rest.`,
+    );
+  });
+
+  it.each([
+    [['whole'], undefined],
+    [['whole', 'none'], undefined],
+    [['none', 'none'], NONE],
+  ] as const)('is not spoken of with %j', async (kinds, notice) => {
+    const { output, text } = await getReports([...kinds], ['project_outcomes']);
+    expect(output.notice).toBe(notice);
+    expect(text).not.toContain('cut off by NSF');
+  });
+
+  it('is not spoken of unless the report was asked for', async () => {
+    const { output, text } = await getReports(['cut', 'emptied'], ['publications']);
+    expect(output.notice).toBe('None of these awards lists publications.');
+    expect(JSON.stringify(output) + text).not.toMatch(/cut.(?:off.)?by.nsf/i);
+  });
+});
+
+describe('a publication title with markup', () => {
+  it('is the same plain text on both surfaces', async () => {
+    const titles = {
+      'Cosmic Rays <i>E</i>  10 <sup>19.2</sup> eV': 'Cosmic Rays E 10^19.2 eV',
+      'Losses in C <sub>3</sub> &lt;i&gt;Pinus&lt;/i&gt; stands': 'Losses in C3 Pinus stands',
+      'Techniques at 0.2<z<1.2 for the <RHO> cluster':
+        'Techniques at 0.2<z<1.2 for the <RHO> cluster',
+      'Teaching &amp;lt;canvas&amp;gt; and &amp;amp;lt;': 'Teaching <canvas> and &lt;',
+      '_x_ *y* [z] $\\pi^{+}$ &amp; 1. <b>`k`</b>': '_x_ *y* [z] $\\pi^{+}$ & 1. `k`',
+    };
+    nsfHolds([
+      rawAward({ jrnl: Object.keys(titles).map((artTitl) => rawPublication({ artTitl })) }),
+    ]);
+    const { output, text } = await getAwards(['2400001'], ['publications']);
+    expect(output.awards[0]?.publications?.map(({ title }) => title)).toEqual(
+      Object.values(titles),
+    );
+    const shown = text.split('\n').filter((line) => line.startsWith('- '));
+    expect(shown.map((line) => unescapeMarkdown(line.slice(2)).split(' · ')[0])).toEqual(
+      Object.values(titles),
+    );
+    // A tag or an entity that a title only speaks of can't act as one.
+    expect(text).not.toMatch(/(?<!\\)<(?:RHO|canvas|z)|(?<!\\)&lt;/);
   });
 });
 

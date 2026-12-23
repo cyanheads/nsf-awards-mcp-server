@@ -137,6 +137,22 @@ export function rawHistorical(overrides: RawAward = {}): RawAward {
   };
 }
 
+/** What NSF puts after the text of an outcomes report, with the photo gallery that can follow. */
+export const REPORT_FOOTER =
+  '<br>\n<p>\n\t\t\t\t      \tLast Modified: 05/12/2014<br>\n\t\t\t\t\tModified by: Avery Q Lindqvist</p>\n</div>';
+export const REPORT_GALLERY =
+  '<div class="imageGallery"><a original="/por/images/reef-800width.jpg"><img src="/por/images/reef-66width.jpg" alt="Reef"></a><div class="imageCaptionContainer">A recovering reef</div></div>';
+
+/** A report as NSF sends one: the text, then the footer. */
+export const rawReport = (text: string, rest = '') =>
+  `<div class="porColContainerWBG">\n<div class="porContentCol">${text}${REPORT_FOOTER}${rest}</div>`;
+
+/** A report from before mid-2016, of which NSF kept 4,000 characters. */
+export function cutReport(report: string): string {
+  if (report.length <= 4_000) throw new Error('NSF does not cut a report this short.');
+  return `${report.slice(0, 4_000)}...`;
+}
+
 /** The envelope of `/v1/awards.json`. `totalCount` defaults to the number of rows. */
 export function awardsBody(rows: RawAward[], totalCount = rows.length) {
   return { response: { award: rows, metadata: { offset: 0, rpp: rows.length, totalCount } } };

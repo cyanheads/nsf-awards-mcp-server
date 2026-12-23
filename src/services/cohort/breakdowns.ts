@@ -23,49 +23,83 @@ export interface YearTotal {
   fiscalYear: number;
 }
 
-/** Every figure of an analysis. Groups are whole lists, largest amount first. */
+/** One award of a ranking by money. */
+interface RankedAward {
+  awardDate: string | undefined;
+  /** Absent for an award to a person, since no ranking by money names one. */
+  awardee: string | undefined;
+  cents: number;
+  id: string;
+  terminated: boolean;
+  title: string | undefined;
+}
+
+/** Awards in a ranking at most, because every analysis that can still be paged keeps its own. */
+const MOST_RANKED = 500;
+
+/**
+ * Every figure of an analysis: of the whole life of its awards, or of one fiscal year when its scope
+ * names one. Groups are whole lists, largest amount first.
+ */
 export interface Breakdowns {
-  /** Awards behind every figure here. */
+  /** Awards behind every figure here but `unsplit`. */
   awardsTotaled: number;
   byAwardee: Group[];
   byAwardType: Group[];
-  /** By the date of the award, with its whole-life money. */
+  /** By the date of the award, whenever its money was committed. */
   byAwardYear: YearTotal[];
   byDirectorate: Group[];
   byDivision: Group[];
-  /** By the year NSF committed the money. Adds up to `cents` less `unallocatedCents`. */
+  /**
+   * By the year NSF committed the money, without the awards whose lines for a year cancel out. Adds
+   * up to `cents`, less `unallocatedCents` for whole lives.
+   */
   byObligationYear: YearTotal[];
   byProgram: Group[];
   byState: Group[];
   cents: number;
   /** Awards that only list a program asked for, while another one manages them. */
   coFunded: { awardCount: number; cents: number };
+  /** The largest of the awards behind the figures, the largest first: {@link MOST_RANKED} at most. */
+  largest: RankedAward[];
   /** Awards to people that were dropped before anything was counted. */
   leftOutCount: number;
   /** Absent without awards. */
   medianCents: number | undefined;
   terminated: { awardCount: number; cents: number };
-  /** Money of awards whose fiscal-year lines are missing or don't fit their total. */
-  unallocatedCents: number;
+  /**
+   * Money of awards whose fiscal-year lines are missing or don't fit their total. Absent for one
+   * year, whose total holds none of it.
+   */
+  unallocatedCents: number | undefined;
   /** Awards without a date, which `byAwardYear` can't place. */
   undatedCount: number;
   /** Awards left out of every figure, because their money could not be read. */
   unreadable: string[];
+  /**
+   * Awards with money that no line gives a year, with their whole-life money. For one year they are
+   * in no other figure, because nobody can tell what belongs to it. Absent for whole lives.
+   */
+  unsplit: { awardCount: number; cents: number } | undefined;
 }
 
 export interface BreakdownScope {
+  /** Counts only the money of this fiscal year, and only awards that have some. */
+  fiscalYear?: number | undefined;
   /** Drops awards held by individuals before anything is counted or named. */
   leavesOutPeople: boolean;
   /** Program elements the awards were chosen by. */
   programs: ReadonlySet<string>;
 }
 
-/** An award that counts toward every figure. */
+/** An award whose money could be read, with the whole-life money. */
 export type TotaledRow = CohortRow & { money: NonNullable<CohortRow['money']> };
 
 /** The awards behind the figures of {@link summarize}, in the order of `rows`. */
 export function totaledRows(rows: Iterable<CohortRow>, scope: BreakdownScope): TotaledRow[] {
-  return rowsInScope(rows, scope).filter(hasMoney);
+  return rowsInScope(rows, scope)
+    .filter(hasMoney)
+    .filter((row) => scope.fiscalYear === undefined || yearsInScope(row, scope).length > 0);
 }
 
 /** Totals and groups `rows`, in an order of its own, so the result doesn't depend on theirs. */
@@ -75,17 +109,28 @@ export function summarize(rows: Iterable<CohortRow>, scope: BreakdownScope): Bre
   const inScope = rowsInScope(all, scope).sort(
     (a, b) => compare(b.awardDate ?? '', a.awardDate ?? '') || compare(a.id, b.id),
   );
-  const awards = inScope.filter(hasMoney).map(({ money, ...row }) => ({
-    ...row,
-    cents: money.obligatedCents ?? 0,
-    years: money.years,
-  }));
+  const isWholeLife = scope.fiscalYear === undefined;
+  const awards = totaledRows(inScope, scope).map((row) => {
+    const years = yearsInScope(row, scope);
+    return {
+      ...row,
+      cents: isWholeLife ? (row.money.obligatedCents ?? 0) : totalOf(years).cents,
+      years,
+    };
+  });
+  const unsplit = totalOf(
+    inScope
+      .filter(hasMoney)
+      .filter(({ money }) => money.years.length === 0)
+      .map(({ money }) => ({ cents: money.obligatedCents ?? 0 }))
+      .filter(({ cents }) => cents !== 0),
+  );
 
   const programNames = namesOfPrograms(awards);
   const dated = awards.flatMap(({ awardDate, cents }) =>
     awardDate ? [{ cents, fiscalYear: fiscalYearOf(awardDate) }] : [],
   );
-  const committed = awards.flatMap(({ years }) => centsByYear(years));
+  const committed = awards.flatMap(({ years }) => years);
 
   return {
     awardsTotaled: awards.length,
@@ -115,12 +160,24 @@ export function summarize(rows: Iterable<CohortRow>, scope: BreakdownScope): Bre
             ({ managingProgram }) => managingProgram && !scope.programs.has(managingProgram),
           ),
     ),
+    largest: awards
+      .toSorted((a, b) => b.cents - a.cents || compare(a.id, b.id))
+      .slice(0, MOST_RANKED)
+      .map(({ awardDate, awardee, cents, id, terminated, title }) => ({
+        awardDate,
+        awardee: awardee.kind === 'person' ? undefined : awardee.name,
+        cents,
+        id,
+        terminated,
+        title,
+      })),
     leftOutCount: all.length - inScope.length,
     medianCents: medianOf(awards.map(({ cents }) => cents)),
     terminated: totalOf(awards.filter(({ terminated }) => terminated)),
-    unallocatedCents: totalOf(awards.filter(({ years }) => years.length === 0)).cents,
+    unallocatedCents: isWholeLife ? unsplit.cents : undefined,
     undatedCount: awards.length - dated.length,
     unreadable: inScope.filter((row) => !hasMoney(row)).map(({ id }) => id),
+    unsplit: isWholeLife ? undefined : unsplit,
   };
 }
 
@@ -169,6 +226,13 @@ export function centsByYear(
     cents: totalOf(lines).cents,
     fiscalYear,
   }));
+}
+
+/** The years an award counts in: those whose lines don't cancel out, or only the one asked for. */
+function yearsInScope({ money }: TotaledRow, { fiscalYear }: BreakdownScope) {
+  return centsByYear(money.years).filter(
+    (year) => year.cents !== 0 && (fiscalYear === undefined || year.fiscalYear === fiscalYear),
+  );
 }
 
 function totalOf(items: { cents: number }[]): { awardCount: number; cents: number } {

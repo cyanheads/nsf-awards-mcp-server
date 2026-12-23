@@ -10,19 +10,26 @@ import { createMockContext, type MockContextLogger } from '@cyanheads/mcp-ts-cor
 import { logger } from '@cyanheads/mcp-ts-core/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { analyzeFundingTool } from '@/mcp-server/tools/definitions/analyze-funding.tool.js';
-import { type AnalysisInput, nsfSends, rawAwards, startAnalysis } from '../helpers/analysis.js';
-import { type RawAward, rawAward, rawFellow } from '../helpers/award-rows.js';
+import {
+  type AnalysisInput,
+  bareAwards,
+  nsfSends,
+  rawAwards,
+  startAnalysis,
+} from '../helpers/analysis.js';
+import { awardsBody, type RawAward, rawAward, rawFellow } from '../helpers/award-rows.js';
 import {
   AWARDS,
   notification,
   ORGANIZATIONS,
+  queryOf,
   REFINE,
   settle,
   useFakeNsf,
   webPage,
 } from '../helpers/fake-nsf.js';
 import { rawPublication } from '../helpers/publication-rows.js';
-import { textOf } from '../helpers/tool-results.js';
+import { textOf, unescapeMarkdown } from '../helpers/tool-results.js';
 
 type Respond = () => Response;
 
@@ -139,6 +146,10 @@ describe('contact details', () => {
     const { everything, isError, text } = await everythingFrom({ aln: '47.050' });
     expect(isError).toBe(false);
     expect(text).toContain('Awards to individuals');
+    // It is one of the largest awards, with its title masked and without its awardee.
+    expect(unescapeMarkdown(text)).toContain(
+      '| Coral reefs, [email withheld], [phone withheld] |  |',
+    );
     expectNone(everything, [...markersOf(raw), 'VT00', 'Marisol']);
   });
 
@@ -159,6 +170,20 @@ describe('contact details', () => {
       '"individuals"',
       'Vermont',
     ]);
+  });
+
+  it.each([
+    ['money of the year', {}],
+    ['money without a year', { fundsObligated: [], fundsObligatedAmt: '777123' }],
+  ])('of a person with %s leave no trace in one year of a district', async (_case, money) => {
+    const raw = rawFellow({ ...MARKED, id: '2400009', transType: 'Standard Grant', ...money });
+    nsfSends(nsf, [rawAward(), raw], { isDated: true });
+    const input = { fiscal_year: 2024, performance_district: 'VT00' };
+    const { everything, isError } = await everythingFrom(input);
+    expect(isError).toBe(false);
+    expect(everything).toContain('"awards_read":1,');
+    expect(everything).toContain('"unsplit_awards":{"award_count":0,"obligated":0}');
+    expectNone(everything, [...markersOf(raw), 'Vantongeren', '2400009', '777123', 'Vermont']);
   });
 
   it('in a field of the wrong type are not logged', async () => {
@@ -238,6 +263,21 @@ describe('a broken answer', () => {
   });
 
   it.each(BROKEN)(
+    'to the count of a window is an error that repeats nothing of %s',
+    async (_case, respond) => {
+      nsf.answerAll(REFINE, respond);
+      nsf.answerAll(AWARDS, (request) => {
+        const { startDateEnd, startDateStart } = queryOf(request);
+        return startDateEnd || startDateStart ? respond() : Response.json(awardsBody([], 10_000));
+      });
+      const { everything, isError } = await everythingFrom({ aln: '47.050' });
+      expect(isError).toBe(true);
+      expect(everything).not.toContain('cohort_too_large');
+      expectNone(everything, markers);
+    },
+  );
+
+  it.each(BROKEN)(
     'to the counts of a set that is too large costs only the counts: %s',
     async (_case, respond) => {
       nsfSends(nsf, [], { total: 10_000 });
@@ -280,6 +320,23 @@ describe('a filter', () => {
     expect(isError).toBe(false);
     expect(logs).toContain('nsf_analyze_funding');
     expectNone(logs, VALUES);
+  });
+
+  it('is not logged when its set is read in windows', async () => {
+    nsf.answerAll(REFINE, () => webPage(500));
+    nsfSends(nsf, bareAwards(10_000), {
+      isDated: true,
+      respond: (offset) => (offset >= 300 ? webPage(500) : undefined),
+    });
+    const { isError, logs, text } = await everythingFrom({
+      ...FILTERS,
+      start_date_from: '1987-06-05',
+    });
+    expect(isError).toBe(false);
+    expect(text).toContain('Read 300 of 10,000 awards');
+    expect(logs).toContain('nsf_unavailable');
+    expectNone(logs, VALUES);
+    expect(logs).not.toMatch(/awards\.json\?|Keyword=|startDate/);
   });
 
   it('is not logged when a page fails after others arrived', async () => {
@@ -341,3 +398,44 @@ it.each(['zyxReef@example.edu', '206-555-0128'])(
     expect(nsf.requests).toHaveLength(0);
   },
 );
+
+describe('a performance_site and an awardee_country', () => {
+  it('that find a fellow at home leave no trace of the place', async () => {
+    const raw = rawFellow({
+      ...MARKED,
+      awardeeAddress: '',
+      awardeeCity: 'zyxHomeCity',
+      awardeeName: 'Vantongeren MarisolJ',
+      perfCity: 'zyxPerfCity',
+      perfCountryCode: 'SW',
+      perfDistrictCode: 'NH01',
+      perfStateCode: 'NH',
+    });
+    nsfSends(nsf, [raw]);
+    const { everything, isError, text } = await everythingFrom({
+      awardee_country: 'United States',
+      performance_site: 'Marisol',
+    });
+    expect(isError).toBe(false);
+    expect(text).toContain('Awards to individuals');
+    expectNone(everything, [...markersOf(raw), 'NH01', 'New Hampshire', 'Sweden', 'Vantongeren']);
+  });
+
+  it('are not logged, and are refused with a contact detail in them', async () => {
+    nsfSends(nsf, rawAwards(3));
+    const { isError, logs } = await everythingFrom({
+      awardee_country: 'Turkmenistan',
+      performance_site: 'zyxSite',
+      top: 1_000,
+    });
+    expect(isError).toBe(false);
+    expect(logs).toContain('nsf_analyze_funding');
+    expectNone(logs, ['zyxSite', 'Turkmenistan']);
+
+    for (const input of ['awardee_country', 'performance_site']) {
+      const refused = await everythingFrom({ [input]: 'zyxSite@example.edu' });
+      expect(refused.isError).toBe(true);
+      expectNone(refused.everything, ['zyxSite']);
+    }
+  });
+});

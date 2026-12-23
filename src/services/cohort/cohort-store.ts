@@ -7,10 +7,11 @@ import type { Cohort } from './cohort.js';
 
 /** How long a cohort stays after its last use. */
 const KEEP_MS = 30 * 60 * 1_000;
-/** Rows that all unfinished cohorts hold together: eight full ones, at about 14 MB each. */
+/** Rows that all unfinished cohorts hold together: three full ones, at about 38 MB each. */
 const MOST_ROWS = 80_000;
 /** What a cohort counts for at least, since one without rows takes some memory too. */
 const LEAST_ROWS = 100;
+/** Each keeps its figures and its 500 largest awards, about 0.2 MB. */
 const MOST_FINISHED = 64;
 
 const rowsOf = ({ awardsRead }: Cohort) => Math.max(awardsRead, LEAST_ROWS);

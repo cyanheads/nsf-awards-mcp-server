@@ -55,6 +55,10 @@ export function figuresOf({ cursor: _cursor, notice: _notice, ...figures }: Anal
 /** The awards at NSF and how it sends them. A test can change any field between two calls. */
 export interface PacedNsf {
   awards: RawAward[];
+  /** How long a count takes. */
+  countMs: number;
+  /** Whether the dates in a query choose among the awards, as they do at NSF. */
+  isDated: boolean;
   msPerRow: number;
   /** Answers a page of awards in another way. */
   respond?: ((offset: number) => Response | undefined) | undefined;
@@ -62,31 +66,80 @@ export interface PacedNsf {
   total?: number | undefined;
 }
 
+/** NSF counts and serves this many matches of one query at most. */
+const NSF_WALL = 10_000;
+
+/** `10/01/2024` as 20241001, to compare it. */
+const dayNumber = (usDate: string) =>
+  Number(usDate.slice(6) + usDate.slice(0, 2) + usDate.slice(3, 5));
+
+/** NSF's names for the first and the last day of a window, with the field each pair looks at. */
+const DATE_FILTERS = [
+  { field: 'date', from: 'dateStart', to: 'dateEnd' },
+  { field: 'startDate', from: 'startDateStart', to: 'startDateEnd' },
+  { field: 'expDate', from: 'expDateStart', to: 'expDateEnd' },
+];
+
 /**
- * Makes every award match every search. A count is answered at once, a page after `msPerRow` for
- * each of its rows.
+ * The awards in every date window of a query. Both days of one belong to it, and so does an award
+ * for which a test leaves out the date.
+ */
+function datedAsIn(awards: RawAward[], query: Record<string, string>): RawAward[] {
+  const windows = DATE_FILTERS.flatMap(({ field, from, to }) => {
+    const [first, last] = [query[from], query[to]];
+    if (!first && !last) return [];
+    return [
+      {
+        field,
+        first: first ? dayNumber(first) : 0,
+        last: last ? dayNumber(last) : Number.POSITIVE_INFINITY,
+      },
+    ];
+  });
+  return awards.filter(
+    (award) =>
+      (query.histAwd === undefined || query.histAwd === String(award.histAwd ?? 'false')) &&
+      windows.every(({ field, first, last }) => {
+        if (award[field] === undefined) return true;
+        const day = dayNumber(String(award[field]));
+        return day >= first && day <= last;
+      }),
+  );
+}
+
+/**
+ * Makes every award match every search, unless `isDated` says otherwise. A count is answered after
+ * `countMs`, a page after `msPerRow` for each of its rows.
  */
 export function nsfSends(
   nsf: ReturnType<typeof useFakeNsf>,
   awards: RawAward[],
   options: Partial<Omit<PacedNsf, 'awards'>> = {},
 ): PacedNsf {
-  const paced: PacedNsf = { awards, msPerRow: 0, ...options };
-  nsf.answerAll(AWARDS, async (request) => {
-    const [offset, rpp] = [Number(queryOf(request).offset), Number(queryOf(request).rpp)];
-    const total = paced.total ?? paced.awards.length;
-    if (rpp === 0) return Response.json(awardsBody([], total));
-    const other = paced.respond?.(offset);
-    if (other) return other;
-    const rows = paced.awards.slice(offset, offset + rpp);
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(resolve, rows.length * paced.msPerRow);
+  const paced: PacedNsf = { awards, countMs: 0, isDated: false, msPerRow: 0, ...options };
+  const wait = (ms: number, { signal }: Request) =>
+    new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(resolve, ms);
       const abort = () => {
         clearTimeout(timer);
-        reject(request.signal.reason);
+        reject(signal.reason);
       };
-      request.signal.addEventListener('abort', abort, { once: true });
+      signal.addEventListener('abort', abort, { once: true });
     });
+  nsf.answerAll(AWARDS, async (request) => {
+    const query = queryOf(request);
+    const [offset, rpp] = [Number(query.offset), Number(query.rpp)];
+    const matches = paced.isDated ? datedAsIn(paced.awards, query) : paced.awards;
+    const total = Math.min(paced.total ?? matches.length, NSF_WALL);
+    if (rpp === 0) {
+      if (paced.countMs > 0) await wait(paced.countMs, request);
+      return Response.json(awardsBody([], total));
+    }
+    if (offset + rpp > NSF_WALL) return Response.json(awardsBody([], 0));
+    const other = paced.respond?.(offset);
+    if (other) return other;
+    const rows = matches.slice(offset, offset + rpp);
+    await wait(rows.length * paced.msPerRow, request);
     return Response.json(awardsBody(rows, total));
   });
   return paced;
@@ -100,6 +153,25 @@ export function rawAwards(
   return Array.from({ length: count }, (_, index) =>
     rawAward({ id: String(2_400_000 + index), ...overrides(index) }),
   );
+}
+
+/**
+ * As {@link rawAwards}, but with few fields, so that a test can read thousands. Two in five start in
+ * 1990 and the others in 2010, which makes two windows of 10,000 awards or more.
+ */
+export function bareAwards(
+  count: number,
+  overrides: (index: number) => RawAward = () => ({}),
+): RawAward[] {
+  return Array.from({ length: count }, (_, index) => ({
+    activeAwd: 'true',
+    fundsObligated: ['FY 2025 = $500,000.00'],
+    fundsObligatedAmt: '500000',
+    id: String(2_400_000 + index),
+    startDate: index % 5 < 2 ? '06/15/1990' : '06/15/2010',
+    ueiNumber: 'ABCDEFGHJKL1',
+    ...overrides(index),
+  }));
 }
 
 /** Money with one line, all of it in fiscal year 2025. */

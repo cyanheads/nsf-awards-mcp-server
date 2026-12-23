@@ -14,6 +14,7 @@ import {
   optionalChoice,
 } from '@/services/nsf/award-filters.js';
 import { AwardSummarySchema, isPerson, toSummary } from '@/services/nsf/award-mapper.js';
+import { countryName } from '@/services/nsf/countries.js';
 import {
   agreesWith,
   countRows,
@@ -23,7 +24,7 @@ import {
 import type { CategoryCounts } from '@/services/nsf/nsf-client.js';
 import { filterLookups, getNsfServices } from '@/services/nsf/nsf-services.js';
 import type { OrganizationList } from '@/services/nsf/organizations.js';
-import { AWARD_TYPE_CODES, COUNTRIES, SIZE_BANDS, STATES } from '@/services/nsf/reference-data.js';
+import { AWARD_TYPE_CODES, SIZE_BANDS, STATES } from '@/services/nsf/reference-data.js';
 import { clampLimit, limitInput, offsetInput } from '../clamp-limit.js';
 import {
   INDIVIDUALS_LEFT_OUT,
@@ -32,6 +33,7 @@ import {
   renderSummary,
   unreadableMoneyNotice,
 } from '../render-award.js';
+import { renderTable } from '../render-table.js';
 
 const NAME = 'nsf_search_awards';
 const LIMIT_CAP = 250;
@@ -52,7 +54,9 @@ const facet = (description: string) =>
 
 const FacetsSchema = z.object({
   by_state: facet("Awardee's state or territory."),
-  by_country: facet("Awardee's country, by FIPS 10-4 code."),
+  by_country: facet(
+    "Awardee's country, by FIPS 10-4 code. To list its awards, send the label as awardee_country, not the key, which is often another country in ISO 3166.",
+  ),
   by_directorate: facet('Directorate.'),
   by_award_type: facet('Kind of award.'),
   by_size_band: facet("Size, by NSF's reported figure."),
@@ -214,7 +218,7 @@ export const searchAwardsTool = tool(NAME, {
     if (!clamp.ok) throw ctx.fail('limit_too_large', clamp.message);
     const result = await normalizeFilters(input, filterLookups(call));
     if (!result.ok) throw ctx.fail(result.reason, result.message, result.data, result.options);
-    const { applied, noMatchHints, notices, parameters } = result.filters;
+    const { applied, matchNotices, noMatchHints, notices, parameters } = result.filters;
     ctx.enrich({ applied_filters: { ...applied, sort } });
 
     const inDistrict = applied.performance_district !== undefined;
@@ -271,9 +275,9 @@ export const searchAwardsTool = tool(NAME, {
     const all: (string | false | undefined)[] = [
       clamp.notice,
       ...notices,
-      ...(total === 0 ? ['No awards match.', ...noMatchHints] : []),
+      ...(total === 0 ? ['No awards match.', ...noMatchHints] : matchNotices),
       hasMore && position >= REACHABLE_MATCHES
-        ? 'NSF serves only the first 10,000 matches. Split the search by start_date_from and start_date_to to reach the rest.'
+        ? 'NSF serves only the first 10,000 matches. Split the search by start_date_from and start_date_to to reach the rest; only a part without start_date_from holds the awards whose start date NSF does not know.'
         : total > 0 && offset >= total && 'offset is past the last match; total is still correct.',
       nextOffset !== undefined &&
         sort === 'newest' &&
@@ -331,7 +335,7 @@ function toFacets(counts: CategoryCounts, organizations: OrganizationList): Face
     }));
   return {
     by_state: labeled(counts.state, (key) => STATES.get(key)),
-    by_country: labeled(counts.country, (key) => COUNTRIES.get(key)),
+    by_country: labeled(counts.country, countryName),
     by_directorate: labeled(counts.directorate, (key) => organizations.label(key)),
     by_award_type: labeled(counts.awardType, (key) => awardTypes.get(key)),
     by_size_band: labeled(counts.sizeBand, (key) => SIZE_BANDS.get(key)),
@@ -340,13 +344,14 @@ function toFacets(counts: CategoryCounts, organizations: OrganizationList): Face
 
 function renderFacets(facets: Facets): string[] {
   return (Object.keys(FACET_TITLES) as (keyof Facets)[]).map((name) =>
-    [
-      `| ${FACET_TITLES[name]} | Code | Awards |`,
-      '|:--|:--|--:|',
-      ...facets[name].map(
-        ({ count, key, label }) =>
-          `| ${escapeMarkdownInline(label)} | ${escapeMarkdownInline(key)} | ${count} |`,
-      ),
-    ].join('\n'),
+    renderTable(
+      [FACET_TITLES[name], 'Code', 'Awards'],
+      facets[name].map(({ count, key, label }) => [
+        escapeMarkdownInline(label),
+        escapeMarkdownInline(key),
+        String(count),
+      ]),
+      1,
+    ),
   );
 }

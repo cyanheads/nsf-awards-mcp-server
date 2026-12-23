@@ -107,6 +107,22 @@ describe('unfinished cohorts', () => {
     expect([...cohorts, ninth].map(isKept)).toEqual([true, false, ...Array(7).fill(true)]);
   });
 
+  it('of 25,000 awards have room for three, and a fourth takes that of the least recently used', () => {
+    // Each has one award to go.
+    const cohorts = keepMany(3, () => keepHolding(24_999));
+    expect(cohorts.map(isKept)).toEqual([true, true, true]);
+    expect(isKept(cohorts[0]!)).toBe(true);
+    const fourth = keepHolding(24_999);
+    expect([...cohorts, fourth].map(isKept)).toEqual([true, false, true, true]);
+  });
+
+  it('of 25,000 awards that are being read stay, and the next in line goes', () => {
+    const cohorts = keepMany(3, () => keepHolding(24_999));
+    cohorts[0]!.readers = 1;
+    const fourth = keepHolding(24_999);
+    expect([...cohorts, fourth].map(isKept)).toEqual([true, false, true, true]);
+  });
+
   it('are not counted by number', () => {
     const half = keepHolding(5_000);
     keepMany(60, () => keepHolding(200));

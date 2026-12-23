@@ -51,6 +51,10 @@ it('totals are those of the awards, and every list adds up to them', () => {
         expect(new Set(groups.map(({ key }) => key)).size, name).toBe(groups.length);
       }
       expect(count(result.byAwardYear) + result.undatedCount).toBe(readable.length);
+      expect(result.largest).toHaveLength(readable.length);
+      expect(result.largest.map(({ cents }) => cents)).toEqual(
+        readable.map(({ cents }) => cents).toSorted((a, b) => b - a),
+      );
 
       if (splitCents !== 0) split += 1;
       if (total !== splitCents) unsplit += 1;
@@ -59,6 +63,37 @@ it('totals are those of the awards, and every list adds up to them', () => {
   );
   // Both kinds of money came up, so neither half of the sum was tested on zeros alone.
   expect(Math.min(split, unsplit)).toBeGreaterThan(20);
+});
+
+it('one fiscal year is that year of the whole lives, and every list adds up to it', () => {
+  let paid = 0;
+  let negative = 0;
+  fc.assert(
+    fc.property(knownAwards({ maxLength: 40 }), (awards) => {
+      const rows = awards.map(({ raw }) => cohortRow(raw));
+      const wholeLife = summarize(rows, SCOPE);
+      // One year before NSF's lines and one after them too.
+      for (let fiscalYear = 2017; fiscalYear <= 2027; fiscalYear += 1) {
+        const result = summarize(rows, { ...SCOPE, fiscalYear });
+        const row = wholeLife.byObligationYear.find((year) => year.fiscalYear === fiscalYear);
+        expect(result.cents).toBe(row?.cents ?? 0);
+        expect(result.awardsTotaled).toBe(row?.awardCount ?? 0);
+        expect(result.byObligationYear).toEqual(row ? [row] : []);
+        expect(result.unsplit?.cents).toBe(wholeLife.unallocatedCents);
+        expect(result.unreadable).toEqual(wholeLife.unreadable);
+        for (const [name, groups] of Object.entries(groupLists(result))) {
+          expect(add(groups), name).toBe(result.cents);
+          expect(count(groups), name).toBe(result.awardsTotaled);
+        }
+        expect(count(result.byAwardYear) + result.undatedCount).toBe(result.awardsTotaled);
+        if (result.awardsTotaled > 0) paid += 1;
+        if (result.cents < 0) negative += 1;
+      }
+    }),
+    { numRuns: 25, seed: SEED },
+  );
+  expect(paid).toBeGreaterThan(100);
+  expect(negative).toBeGreaterThan(0);
 });
 
 it('lists run from the largest amount down, then by key, and years from the oldest up', () => {

@@ -89,7 +89,7 @@ const NEWEST =
 const MINIMUM =
   'NSF stops counting at 10,000 and its counting service gave no better figure, so total is a minimum.';
 const WALL =
-  'NSF serves only the first 10,000 matches. Split the search by start_date_from and start_date_to to reach the rest.';
+  'NSF serves only the first 10,000 matches. Split the search by start_date_from and start_date_to to reach the rest; only a part without start_date_from holds the awards whose start date NSF does not know.';
 const PAST_THE_END = 'offset is past the last match; total is still correct.';
 const NO_FACETS =
   "Counts by category are unavailable: NSF's counting service failed or disagreed with the search.";
@@ -336,6 +336,73 @@ describe('facets', () => {
     for (const { count, key, label } of Object.values(output.facets ?? {}).flat())
       expect(plain).toContain(`| ${label} | ${key} | ${count} |`);
     expect(text.indexOf('| Not given |')).toBeLessThan(text.indexOf('### '));
+  });
+
+  it('count a territory once, under its postal code, where a country has the other', async () => {
+    nsfHolds(nsf, 9);
+    nsf.answer(REFINE, () =>
+      Response.json(
+        countsBody({
+          countries: [
+            ['US', 8],
+            ['GQ', 1],
+          ],
+          sizes: [['3', 9]],
+          states: [
+            ['GU', 5],
+            ['WA', 1],
+            ['GQ', 2],
+            ['gu', 1],
+          ],
+        }),
+      ),
+    );
+    nsfHasNoList();
+    const { output } = await search({ awardee_states: ['GU', 'WA'], facets: true });
+    expect(output.facets?.by_state).toEqual([
+      { count: 8, key: 'GU', label: 'Guam' },
+      { count: 1, key: 'WA', label: 'Washington' },
+    ]);
+    expect(output.facets?.by_country).toEqual([
+      { count: 8, key: 'US', label: 'United States' },
+      { count: 1, key: 'GQ', label: 'Guam' },
+    ]);
+    expect(output.applied_filters.awardee_states).toEqual(['GU', 'WA']);
+  });
+
+  it('name countries that are gone, one name for each code of Germany, and no unknown code', async () => {
+    nsfHolds(nsf, 9);
+    nsf.answer(REFINE, () =>
+      Response.json(
+        countsBody({
+          countries: [
+            ['YO', 2],
+            ['uk', 1],
+            ['CZ', 1],
+            ['UR', 1],
+            ['GM', 1],
+            ['GE', 1],
+            ['BZ', 1],
+            ['XU', 1],
+          ],
+          sizes: [['3', 9]],
+        }),
+      ),
+    );
+    nsfHasNoList();
+    const { output, text } = await search({ facets: true });
+    const labels = output.facets?.by_country.map(({ key, label }) => `${key} ${label}`);
+    expect(labels).toEqual([
+      'YO Yugoslavia',
+      'UK United Kingdom',
+      'CZ Czechoslovakia',
+      'UR UR',
+      'GM Germany',
+      'GE Germany',
+      'BZ Germany',
+      'XU XU',
+    ]);
+    expect(text).toContain('| Yugoslavia | YO | 2 |');
   });
 
   it('are left out unless asked for', async () => {
@@ -658,6 +725,12 @@ describe('no match', () => {
   const FIRST_NAME =
     'person_first_name must be the name NSF records, such as Christopher, not Chris; its first letter alone finds every name that starts with it.';
   const LAST_NAME = 'person_last_name has several words; try one of them.';
+  const LATER = '2000-01-01';
+  const NUMBER = 'For an award number, call nsf_get_awards.';
+  const STATES =
+    'awardee_states holds US states and territories only, and an award must match awardee_country too; send one of them.';
+  const SITE =
+    'performance_site must be part of the institution name NSF records, such as University of California-Berkeley for UC Berkeley.';
   beforeEach(() => {
     nsfHolds(nsf, 0);
     nsfHasNoList();
@@ -669,13 +742,24 @@ describe('no match', () => {
     [{ query: 'coral' }, WORDS],
     [{ query: 'coral* OR reef' }, WORDS],
     [{ query: 'coral*', title_only: true }, 'Drop title_only to search abstracts too.'],
-    [{ query: '2400001' }, 'For an award number, call nsf_get_awards.'],
+    [{ query: '2400001' }, NUMBER],
+    [{ query: 'DMR-1420634' }, NUMBER],
+    [{ query: 'NSF award 1420634 and 2414178' }, NUMBER],
+    [{ query: '"AST 1420634"', start_date_to: '1985-01-01', title_only: true }, NUMBER],
+    // The letters of another funder, so what stands there can be a word.
+    [{ query: 'ZZZ 1420634' }, `Try OR between terms or fewer words. ${WORDS}`],
+    [{ awardee_country: 'Germany', awardee_states: ['WA'], start_date_from: LATER }, STATES],
+    [
+      { awardee_states: ['Micronesia'], start_date_from: LATER },
+      'NSF files awardees in Micronesia by country, so send Micronesia as awardee_country instead of FM as a state.',
+    ],
     [{ query: 'pi:x' }, 'NSF has no field prefixes; use the named inputs.'],
     [{ person_first_name: 'Chris', person_last_name: 'Li' }, FIRST_NAME],
     [{ person_first_name: 'C', person_last_name: 'De La Cruz' }, LAST_NAME],
     [{ programs: ['999999'] }, CODE],
     [{ programs: ['CAREER', '9999'] }, CODE],
     [{ awardee_name: 'MIT' }, AWARDEE],
+    [{ performance_site: 'UC Berkeley' }, SITE],
     [{ directorate: 'GEO' }, ORGANIZATION],
     [
       { performance_district: 'WY01' },
@@ -700,6 +784,8 @@ describe('no match', () => {
     [{ query: 'coral*' }],
     [{ query: 'coral* OR reef*' }],
     [{ query: 'c?ral*' }],
+    [{ awardee_country: 'Gabon', start_date_from: LATER }],
+    [{ awardee_country: 'us', awardee_states: ['WY'], start_date_from: LATER }],
     [{ query: '"coral reef"' }],
     [{ query: '"corals: a survey"' }],
     [{ query: '24000011' }],
@@ -754,6 +840,67 @@ describe('a notice', () => {
     expect(text).toContain(notice);
   });
 
+  it('about a short form comes with awardees that it matched', async () => {
+    nsfHolds(nsf, 2);
+    const { output, text } = await search({ awardee_name: 'MIT' });
+    const notice =
+      'awardee_name looks like a short form, which can match other organizations, so check which awardees it found. If they are wrong, send the full name NSF records, such as Massachusetts Institute of Technology for MIT.';
+    expect(output.notice).toBe(notice);
+    expect(unescapeMarkdown(text)).toContain(notice);
+  });
+
+  it('about awards without a country comes with an awardee_country', async () => {
+    nsfHolds(nsf, 2);
+    nsf.answerAll(REFINE, () =>
+      Response.json(
+        countsBody({
+          countries: [
+            ['GM', 1],
+            ['GE', 1],
+          ],
+          sizes: [['3', 2]],
+        }),
+      ),
+    );
+    const { output, text } = await search({ awardee_country: 'germany', facets: true });
+    const codes = 'GM,GE,BZ';
+    expect(queriesTo(nsf, AWARDS)).toEqual([{ awardeeCountryCode: codes, offset: '0', rpp: '25' }]);
+    expect(queriesTo(nsf, REFINE)).toEqual([{ 'inst.ctry_code': codes }]);
+    const notice =
+      'NSF gives no country for about 111,800 awards, nearly all from before 1976, so older ones can be missing here.';
+    expect(output.applied_filters.awardee_country).toBe('Germany');
+    expect(output.notice).toBe(notice);
+    expect(output.facets?.by_country).toEqual([
+      { count: 1, key: 'GM', label: 'Germany' },
+      { count: 1, key: 'GE', label: 'Germany' },
+    ]);
+    expect(unescapeMarkdown(text)).toContain(notice);
+    expect(text).toContain('Germany');
+  });
+
+  it('about fellows and about a short form both come with a performance_site', async () => {
+    nsfHolds(nsf, 2);
+    nsfCounts(2);
+    const { output, text } = await search({
+      award_type: 'Fellowship Award',
+      facets: true,
+      performance_site: 'UC Berkeley',
+    });
+    const asked = { awd_istr_code: '7' };
+    expect(queriesTo(nsf, AWARDS)).toEqual([
+      { ...asked, offset: '0', perfLocation: '"UC Berkeley"', rpp: '25' },
+    ]);
+    expect(queriesTo(nsf, REFINE)).toEqual([
+      { ...asked, 'perf_inst.perf_inst_name': '"UC Berkeley"' },
+    ]);
+    const notice =
+      'NSF gives a host institution for about nine in ten fellows who started in 2012 or later and almost none before, so earlier fellows are missing here. performance_site looks like a short form, which can match other institutions and miss the one you mean, so check the sites with nsf_get_awards. If they are wrong or few, send the full name NSF records, such as University of California-Berkeley for UC Berkeley.';
+    expect(output.applied_filters.performance_site).toBe('UC Berkeley');
+    expect(output.notice).toBe(notice);
+    expect(unescapeMarkdown(text)).toContain(notice);
+    expect(unescapeMarkdown(text)).toContain('performance_site UC Berkeley;');
+  });
+
   it('names the awards on the page whose money could not be read', async () => {
     nsfHolds(nsf, 2, {
       rowAt: (position) =>
@@ -789,6 +936,100 @@ describe('a notice', () => {
       expect(output.notice).toContain(notice);
       expect(unescapeMarkdown(text)).toContain(notice);
     }
+  });
+});
+
+describe('another way to write the same text', () => {
+  const FULL_SIZE =
+    'NSF drops small digits, so this search wrote them full size, as CO2 for CO₂. An award whose own text has CO₂ is indexed as CO and can be missing here.';
+  beforeEach(() => {
+    nsfHasNoList();
+    nsfCounts(3);
+  });
+
+  it('is what NSF is asked for, shown as sent, with a notice on both surfaces', async () => {
+    nsfHolds(nsf, 3);
+    const { output, text } = await search({ facets: true, query: 'H₂O₂', title_only: true });
+    expect(queriesTo(nsf, AWARDS)).toEqual([
+      { AwardTitleOnly: 'true', Keyword: 'H2O2', offset: '0', rpp: '25' },
+    ]);
+    expect(queriesTo(nsf, REFINE)).toEqual([{ AwardTitleOnly: 'true', Keyword: 'H2O2' }]);
+    expect(output.applied_filters.query).toBe('H2O2');
+    expect(output.notice).toBe(FULL_SIZE);
+    expect(unescapeMarkdown(text)).toContain('query H2O2;');
+    expect(unescapeMarkdown(text)).toContain(FULL_SIZE);
+  });
+
+  it('has the same notice when nothing matches, and none when the caller wrote it', async () => {
+    nsfHolds(nsf, 0);
+    expect((await search({ query: 'CO₂*' })).output.notice).toBe(`${FULL_SIZE} No awards match.`);
+    expect((await search({ query: 'CO2*' })).output.notice).toBe('No awards match.');
+  });
+
+  it('is asked for beside the text as typed, in the search and in the counts', async () => {
+    nsfHolds(nsf, 3);
+    const { output, text } = await search({
+      facets: true,
+      person_last_name: 'Muñoz',
+      query: 'Schrödinger',
+    });
+    const asked = {
+      IncludeCoPI: 'true',
+      Keyword: 'Schrödinger OR Schrodinger OR Schroedinger',
+      'pi.pi_last_name': '"Muñoz Munoz"',
+    };
+    expect(queriesTo(nsf, AWARDS)).toEqual([{ ...asked, offset: '0', rpp: '25' }]);
+    expect(queriesTo(nsf, REFINE)).toEqual([asked]);
+    expect(output.applied_filters).toMatchObject({
+      person_last_name: 'Muñoz',
+      query: asked.Keyword,
+    });
+    expect(output.notice).toBe(
+      'Matches are by name and can mix different people; compare awardee and field.',
+    );
+    expect(unescapeMarkdown(text)).toContain(`query ${asked.Keyword}; person_last_name Muñoz;`);
+  });
+
+  it('that NSF was not asked for is named on both surfaces', async () => {
+    nsfHolds(nsf, 0);
+    const { output, text } = await search({
+      person_last_name: 'García Márquez',
+      query: 'naïve* café* résumé* rôle* élan* fiancé*',
+    });
+    for (const notice of [
+      'There was no room to ask NSF for every spelling. Not searched: elan*, fiance*.',
+      'person_last_name was searched only as typed, because NSF takes one spelling here. It records most names without accents, so repeat the call without them.',
+    ]) {
+      expect(output.notice).toContain(notice);
+      expect(unescapeMarkdown(text)).toContain(notice);
+    }
+  });
+
+  it('is no reason for a hint about words the caller did not type', async () => {
+    nsfHolds(nsf, 0);
+    // Oel has the three letters that a hint about other word forms takes, and Öl has two.
+    const { output } = await search({ query: 'Öl' });
+    expect(output.applied_filters.query).toBe('Öl OR Ol OR Oel');
+    expect(output.notice).toBe('No awards match.');
+  });
+
+  it('is part of the hint when an accented awardee_name finds nothing', async () => {
+    const held = nsfHolds(nsf, 0);
+    const hint =
+      'awardee_name was searched without accents, as NSF records organizations. For a person who holds an award, use person_last_name.';
+    const { output, text } = await search({ awardee_name: 'Université Exemple' });
+    expect(output.applied_filters.awardee_name).toBe('Universite Exemple');
+    expect(output.notice).toContain(hint);
+    expect(unescapeMarkdown(text)).toContain(hint);
+    expect((await search({ awardee_name: 'Universite’s' })).output.notice).not.toContain('accents');
+    held.total = 2;
+    expect((await search({ awardee_name: 'Université Exemple' })).output.notice).toBeUndefined();
+  });
+
+  it('of an award number is still an award number', async () => {
+    nsfHolds(nsf, 0);
+    const { output } = await search({ query: '２４００００１' });
+    expect(output.notice).toBe('No awards match. For an award number, call nsf_get_awards.');
   });
 });
 
@@ -895,6 +1136,7 @@ describe('an award', () => {
         award_url: 'https://www.nsf.gov/awardsearch/show-award/?AWD_ID=2400001',
         awardee: {
           city: 'NORTHFIELD',
+          country: 'United States',
           kind: 'organization',
           name: 'Northfield State University',
           state: 'WA',
@@ -954,6 +1196,7 @@ describe('an award', () => {
     nsfHolds(nsf, 1, { rowAt: () => rawFellow() });
     const { output, text } = await search();
     expect(output.awards[0]?.awardee).toEqual({
+      country: 'United States',
       kind: 'person',
       name: 'Marisol Vantongeren',
       state: 'VT',
@@ -996,6 +1239,8 @@ describe('content[]', () => {
       limit: 2,
       max_obligated: 900_000,
       min_obligated: 1_000,
+      awardee_country: 'us',
+      performance_site: 'Northfield State',
       performance_state: 'WA',
       person_first_name: 'Avery',
       person_last_name: 'Lindqvist',
@@ -1010,7 +1255,7 @@ describe('content[]', () => {
     const plain = unescapeMarkdown(text);
     const leaves = leavesOf(output);
     // Every filter but the district, which would leave the fellow out, every facet, and a next page.
-    expect(Object.keys(output.applied_filters)).toHaveLength(25);
+    expect(Object.keys(output.applied_filters)).toHaveLength(27);
     expect(Object.values(output.facets ?? {}).every((list) => list.length === 1)).toBe(true);
     expect(output.next_offset).toBe(2);
     for (const { path, value } of leaves) {
@@ -1070,6 +1315,16 @@ describe('an error', () => {
       data: {},
       input: { aln: 'zyx' },
       message: 'aln takes',
+      reason: 'invalid_filter',
+      recovery:
+        'Correct the input named in the message and call again. nsf_list_reference lists the valid organization codes, award types, and assistance listings.',
+    },
+    {
+      code: JsonRpcErrorCode.ValidationError,
+      data: {},
+      input: { awardee_country: 'AU' },
+      message:
+        "awardee_country is a code for Austria in NSF's list and for Australia in ISO 3166. Send the name of the country you mean.",
       reason: 'invalid_filter',
       recovery:
         'Correct the input named in the message and call again. nsf_list_reference lists the valid organization codes, award types, and assistance listings.',

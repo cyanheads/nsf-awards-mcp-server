@@ -59,13 +59,18 @@ afterEach(() => {
 
 /** A marker in every field that names a person's inbox, phone, or address, or holds free text. */
 const MARKED: RawAward = {
-  abstractText: 'Contact zyxAbstract@example.edu or 206-555-0121 about corals.',
+  abstractText:
+    'Contact zyxAbstract@example.edu or 206-555-0121 about corals, zyxAbstractEntity&#64;example.edu, zyxAbstractTwice&amp;#64;example.edu, or zyxAbs<i>tractTag</i>@example.edu.',
   awardeeAddress: 'zyxAwardeeStreet 1',
   awardeeDistrict: 'zyxAwardeeDistrict',
   awardeeDistrictCode: 'zyxAwardeeDistrictCode',
   awardeePhone: '2065550111',
   awardeeZipCode: '999990112',
-  coPDPI: ['Rowan Achterberg zyxCoPi@example.edu', 'Sasha Oyelaran (Former) zyxFormer@example.edu'],
+  coPDPI: [
+    'Rowan Achterberg zyxCoPi@example.edu',
+    'Sasha Oyelaran (Former) zyxFormer@example.edu',
+    'Imre Castellane zyxCoPiEntity&#64;example.edu',
+  ],
   jrnl: [rawPublication({ artTitl: 'zyxPublication@example.edu', auth: 'zyxAuthor@example.edu' })],
   perfAddress: 'zyxPerfStreet 1',
   perfZipCode: '999990113',
@@ -75,7 +80,8 @@ const MARKED: RawAward = {
   poEmail: 'zyxPoEmail@example.gov',
   poPhone: '7035550115',
   projectOutComesReport: '<p>Write to zyxOut<b>comes@exam</b>ple.edu.</p>',
-  title: 'Coral reefs, zyxTitle@example.edu, 206 555 0126',
+  title:
+    'Coral reefs, zyxTitle@example.edu, 206 555 0126, zyxTitleEntity&#64;example.edu, zyxTitleTwice&amp;#64;example.edu, zyxTit<i>leTag</i>@example.edu',
   // Fields NSF could add, and the copy of the publications that the server ignores.
   piHomeAddress: 'zyxUnmappedAddress',
   piOrcid: { mail: 'zyxUnmappedNested' },
@@ -139,7 +145,7 @@ describe('contact details', () => {
   it('of an award to a university never leave the server', async () => {
     const raw = rawAward(MARKED);
     const markers = markersOf(MARKED);
-    expect(markers).toHaveLength(24);
+    expect(markers).toHaveLength(31);
     const { everything, isError, text } = await everythingFrom(
       { facets: true, query: 'coral' },
       { awards: () => Response.json(awardsBody([raw])) },
@@ -178,8 +184,33 @@ describe('contact details', () => {
       { awards: () => Response.json(awardsBody([raw])) },
     );
     expect(isError).toBe(false);
-    expect(text).toContain('Marisol Vantongeren (person, VT)');
+    expect(text).toContain('Marisol Vantongeren (person, VT, United States)');
     expectNone(everything, [...markersOf(raw), 'VT00']);
+  });
+
+  it('of a fellow found by a site with their own name leave no trace of the site', async () => {
+    const raw = rawFellow({
+      ...MARKED,
+      awardeeAddress: '',
+      awardeeCity: 'zyxHomeCity',
+      awardeeName: 'Vantongeren MarisolJ',
+      perfCity: 'zyxPerfCity',
+      perfCountryCode: 'SW',
+      perfDistrictCode: 'NH01',
+      perfStateCode: 'NH',
+    });
+    const { everything, isError } = await everythingFrom(
+      {
+        awardee_country: 'United States',
+        facets: true,
+        performance_site: 'Vantongeren',
+        performance_state: 'NH',
+      },
+      { awards: () => Response.json(awardsBody([raw])) },
+    );
+    expect(isError).toBe(false);
+    expect(everything).toContain('Vantongeren MarisolJ');
+    expectNone(everything, [...markersOf(raw), 'NH01', 'Sweden', 'Vantongeren, Marisol']);
   });
 
   it('of a person dropped from a district leave no trace of the person', async () => {
@@ -288,9 +319,11 @@ describe('a filter', () => {
   const FILTERS: Input = {
     aln: '47.050',
     award_date_from: '1987-06-05',
+    awardee_country: 'Turkmenistan',
     awardee_name: 'zyxAwardee',
     awardee_uei: 'ZYXUEI000001',
     max_obligated: 987_654_321,
+    performance_site: 'zyxSite',
     person_first_name: 'zyxFirst',
     person_last_name: 'zyxLast',
     program_officer: 'zyxOfficer',
@@ -303,6 +336,8 @@ describe('a filter', () => {
     'zyxLast',
     'zyxOfficer',
     'zyxQuery',
+    'zyxSite',
+    'Turkmenistan',
     '1987',
     '987654321',
   ];
@@ -353,6 +388,7 @@ describe('a contact detail in a filter', () => {
     'aln',
     'award_date_from',
     'award_date_to',
+    'awardee_country',
     'awardee_name',
     'awardee_uei',
     'directorate',
@@ -360,6 +396,7 @@ describe('a contact detail in a filter', () => {
     'expiration_date_from',
     'expiration_date_to',
     'performance_district',
+    'performance_site',
     'performance_state',
     'person_last_name',
     'program_officer',

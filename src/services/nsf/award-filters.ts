@@ -1,35 +1,25 @@
 /**
  * @fileoverview The award filters shared by every tool that selects awards: their input schema,
- * their normalization, and the parameter names each NSF route gives them.
+ * and their normalization.
  * @module services/nsf/award-filters
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
 import type { ErrorFactoryOptions } from '@cyanheads/mcp-ts-core/errors';
+import { isAwardNumbers } from './award-numbers.js';
 import { hasContacts } from './contact-details.js';
+import { countriesCalled } from './countries.js';
+import { explainFilters } from './filter-notices.js';
+import { toParameters } from './filter-parameters.js';
+import { plainLetters } from './fold-name.js';
 import type { CategoryRequest, NsfParameter } from './nsf-client.js';
 import type { OrganizationLevel, OrganizationList } from './organizations.js';
-import type { Program, ProgramKind, ProgramResolution } from './programs.js';
+import type { Program, ProgramResolution } from './programs.js';
 import { MAX_QUERY_LENGTH, rewriteQuery } from './query-grammar.js';
-import { AWARD_TYPE_CODES, AWARD_TYPES, type AwardType, STATES } from './reference-data.js';
+import { AWARD_TYPES, FELLOWSHIP, STATES } from './reference-data.js';
+import { searchableText, straightApostrophes, unquoted } from './spellings.js';
 
 const STATUSES = ['any', 'active', 'expired', 'terminated'] as const;
-
-/** NSF marks a terminated award only with this phrase. */
-const TERMINATION_PHRASE = '"Administratively Terminated Award"';
-
-/** The one type of award that people hold in their own name. */
-const FELLOWSHIP: AwardType = 'Fellowship Award';
-
-/** Abstracts are rare on awards made before this date. */
-const FIRST_ABSTRACTS = '1990-01-01';
-
-/**
- * NSF loaded its records of awards from before 1976 on this day and gives it as their award date. It
- * marks them with `histAwd`, which only the award route can filter by.
- */
-const HISTORICAL_LOAD = '2004-04-13';
-const HISTORICAL_BEFORE = '1976-01-01';
 
 /** Most characters of any filter but `query`. The longest name NSF gives an awardee has under 100. */
 const MAX_TEXT_LENGTH = 300;
@@ -41,6 +31,12 @@ const MAX_LIST_ENTRIES = 100;
 /** For the front of an optional string input, since some clients send blanks for what they leave out. */
 export const blankAsUnset = (value: unknown) =>
   typeof value === 'string' && value.trim() === '' ? undefined : value;
+
+/** For the front of a list input, since a lone string can only be a list of one. Blank is unset. */
+export function loneAsList(value: unknown): unknown {
+  const sent = blankAsUnset(value);
+  return typeof sent === 'string' ? [sent] : sent;
+}
 
 /** A string input where blank means unset. */
 export function optionalText(description: string) {
@@ -63,7 +59,7 @@ export function optionalChoice<const T extends readonly [string, ...string[]]>(
 }
 
 const textList = (description: string) =>
-  z.preprocess(blankAsUnset, z.array(z.string()).optional()).describe(description);
+  z.preprocess(loneAsList, z.array(z.string()).optional()).describe(description);
 const dollars = (description: string) =>
   z.preprocess(blankAsUnset, z.number().int().min(0).optional()).describe(description);
 const flag = (description: string) =>
@@ -75,33 +71,41 @@ const flag = (description: string) =>
  */
 export const awardFilterShape = {
   query: optionalText(
-    'Words to find in the title or abstract. Words are joined with AND. Use "quoted phrases", * and ? wildcards, OR, NOT, and parentheses. Example: ("machine learning" OR "deep learning") climate. A word matches only as written: microb* finds microbe, microbes, and microbial. Names, places, and award numbers have their own inputs.',
+    'Words to find in the title or abstract. Words are joined with AND. Use "quoted phrases", * and ? wildcards, OR, NOT, and parentheses. Example: ("machine learning" OR "deep learning") climate. A word matches only as written: microb* finds microbe, microbes, and microbial. An accented word is also searched without its accents: El Niño finds El Nino, not the reverse. Names, places, and award numbers have their own inputs.',
   ),
-  title_only: flag('Match query against titles only.'),
+  title_only: flag('Match query against titles only. Needs query.'),
   person_last_name: optionalText(
-    "Investigator's last name, in full. Matches by name only, so different people can share a result.",
+    "Investigator's last name, in full. Matches by name only, so different people can share a result. Muñoz finds Munoz too, not the reverse.",
   ),
   person_first_name: optionalText(
-    "Investigator's first name as NSF records it, such as Christopher, not Chris. One letter finds every first name that starts with it. Needs person_last_name.",
+    "Investigator's first name as NSF records it, such as Christopher, not Chris. One letter finds every first name that starts with it. José finds Jose too, not the reverse. Needs person_last_name.",
   ),
   include_co_pi: flag('Also match co-investigators when a person name is given. Default true.'),
-  program_officer: optionalText('Full name of the NSF program officer.'),
+  program_officer: optionalText(
+    'Full name of the NSF program officer. An accented name is searched only as typed, and NSF records most without accents.',
+  ),
   awardee_name: optionalText(
     'Organization that received the award, as a phrase from the name NSF records, such as University of California-Berkeley. Short names such as UC Berkeley and MIT find other organizations or none.',
   ),
   awardee_uei: optionalText(
     "Awardee's 12-character Unique Entity ID. Exact, unlike awardee_name, but many older awards have none.",
   ),
+  awardee_country: optionalText(
+    "Awardee's country, by its name in English, such as United Kingdom. A two-letter code works too, unless it means one country in NSF's list and another in ISO 3166, as AU does. US territories go in awardee_states. NSF gives no country for most awards from before 1976.",
+  ),
   awardee_states: textList("Two-letter codes of the awardee's state or territory. Any may match."),
+  performance_site: optionalText(
+    'Institution where the work is done, as a phrase from the name NSF records, such as Oak Ridge National Laboratory. Never a city. Finds fellows at a host institution, which NSF gives for most who started in 2012 or later and almost none before. Awards from before 1976 have no site. Cannot be sent with performance_district.',
+  ),
   performance_state: optionalText(
     "Two-letter code of the state where the work is done, which can differ from the awardee's state.",
   ),
   performance_district: optionalText(
-    'Congressional district where the work is done, such as WA07. Use 00 for an at-large seat. Leaves out awards to individuals, such as fellowships, which NSF often files under a home address.',
+    'Congressional district where the work is done, such as WA07. Use 00 for an at-large seat. Leaves out awards to individuals, such as fellowships, which NSF often files under a home address, so it cannot be sent with person_last_name, performance_site, or award_type Fellowship Award.',
   ),
-  directorate: optionalText('NSF directorate, as an abbreviation (MPS) or 8-digit code.'),
+  directorate: optionalText('NSF directorate, by abbreviation (MPS), name, or 8-digit code.'),
   division: optionalText(
-    'NSF division, as an abbreviation (MMS) or 8-digit code. NSF renumbered its divisions in 2026, so one field can have an old and a new code; nsf_list_reference topic organizations shows both.',
+    'NSF division, by abbreviation (MMS), name, or 8-digit code. NSF renumbered its divisions in 2026, so one field can have an old and a new code; nsf_list_reference topic organizations shows both.',
   ),
   programs: textList(
     'NSF programs or NSF-wide initiatives, by name, acronym, or code: Computational Mathematics, LTER, CAREER, 127100, 1045. Any listed program may match, including one that only co-funds the award, and any listed initiative; with both kinds, an award must match one of each. applied_filters shows every code used.',
@@ -153,13 +157,17 @@ const ProgramSchema = z
 export const AppliedFiltersSchema = z.object({
   query: appliedText('Query as sent to NSF.'),
   title_only: z.literal(true).optional().describe('Set when only titles were searched.'),
-  person_last_name: appliedText('Last name.'),
-  person_first_name: appliedText('First name.'),
+  person_last_name: appliedText('Last name. One word with an accent was also searched without it.'),
+  person_first_name: appliedText(
+    'First name. One word with an accent was also searched without it.',
+  ),
   include_co_pi: z.boolean().optional().describe('Whether co-investigators matched too.'),
   program_officer: appliedText('Program officer.'),
-  awardee_name: appliedText('Awardee phrase.'),
+  awardee_name: appliedText('Awardee phrase, without accents.'),
   awardee_uei: appliedText('Awardee UEI.'),
+  awardee_country: appliedText('Awardee country.'),
   awardee_states: z.array(z.string()).optional().describe('Awardee states.'),
+  performance_site: appliedText('Phrase for the institution where the work is done.'),
   performance_state: appliedText('State where the work is done.'),
   performance_district: appliedText('Congressional district where the work is done.'),
   directorate: appliedText('Directorate code.'),
@@ -183,6 +191,8 @@ export type AppliedFilters = z.infer<typeof AppliedFiltersSchema>;
 /** What a tool needs to run a search and explain it. */
 export interface NormalizedFilters {
   applied: AppliedFilters;
+  /** Notices about what was found, for a search that finds something. */
+  matchNotices: string[];
   /** What to try when nothing matches, given these filters. */
   noMatchHints: string[];
   /** Notices that hold whatever the search finds. */
@@ -224,11 +234,13 @@ class Refusal extends Error {
 
 /**
  * Checks and normalizes the filters. NSF ignores many malformed values without saying so, so
- * everything is checked here, and all that needs no request is checked before the first one.
+ * everything is checked here, and all that needs no request is checked before the first one. A
+ * `fiscalYear` is the one year whose money is wanted, which rules out awards that had expired by then.
  */
 export async function normalizeFilters(
   input: AwardFilterInput,
   lookups: FilterLookups,
+  fiscalYear?: number,
 ): Promise<FilterResult> {
   try {
     checkSizes(input);
@@ -250,20 +262,12 @@ export async function normalizeFilters(
       ok: true,
       filters: {
         applied,
-        noMatchHints: noMatchHints(input, applied, query?.joinsTerms ?? false),
-        notices: [
-          ...(query?.notices ?? []),
-          ...(/[\p{L}\p{N}][+#]/u.test(query?.sent ?? '')
-            ? ['NSF ignores + and # in query, so C++ and C# find the same awards as C.']
-            : []),
-          ...organizations.notices,
-          ...programs.notices,
-          ...(missesHistorical(applied)
-            ? [
-                'NSF gives no award date for most awards from before 1976, so this window misses them; choose those by start_date_from and start_date_to.',
-              ]
-            : []),
-        ],
+        ...explainFilters(applied, {
+          fiscalYear,
+          input,
+          lookupNotices: [...organizations.notices, ...programs.notices],
+          query,
+        }),
         parameters: toParameters(applied),
       },
     };
@@ -282,14 +286,16 @@ function checkValues(input: AwardFilterInput, query: string | undefined): Applie
     person_first_name: bareText('person_first_name', input.person_first_name),
     include_co_pi: input.person_last_name === undefined ? undefined : (input.include_co_pi ?? true),
     program_officer: bareText('program_officer', input.program_officer),
-    awardee_name: bareText('awardee_name', input.awardee_name),
+    awardee_name: withoutAccents(bareText('awardee_name', input.awardee_name)),
     awardee_uei: matching(
       'awardee_uei',
       input.awardee_uei?.toUpperCase(),
       /^[A-Z0-9]{12}$/,
       '12 letters or digits',
     ),
+    awardee_country: country(bareText('awardee_country', input.awardee_country)),
     awardee_states: stateCodes('awardee_states', input.awardee_states),
+    performance_site: withoutAccents(bareText('performance_site', input.performance_site)),
     performance_state:
       input.performance_state && stateCode('performance_state', input.performance_state),
     performance_district: district(input.performance_district),
@@ -381,19 +387,22 @@ function checkSizes(input: AwardFilterInput): void {
   }
 }
 
+/** Why `inputs` can't be sent together, when one of them would place people by where they live. */
+const wouldPlaceFellows = (inputs: string) =>
+  `${inputs} cannot be sent together, because NSF often files a fellow under a home address. Use performance_state or awardee_states instead.`;
+
 function checkCombinations(input: AwardFilterInput): void {
   if (input.title_only && input.query === undefined)
     throw new Refusal('title_only needs query. Send the words to find in query.');
   if (input.person_first_name !== undefined && input.person_last_name === undefined)
     throw new Refusal('person_first_name needs person_last_name.');
   if (input.person_last_name !== undefined && input.performance_district !== undefined)
-    throw new Refusal(
-      'person_last_name and performance_district cannot be sent together, because NSF often files a fellow under a home address. Use performance_state or awardee_states instead.',
-    );
+    throw new Refusal(wouldPlaceFellows('person_last_name and performance_district'));
+  // NSF files some fellows at a site with their own name.
+  if (input.performance_site !== undefined && input.performance_district !== undefined)
+    throw new Refusal(wouldPlaceFellows('performance_site and performance_district'));
   if (input.award_type === FELLOWSHIP && input.performance_district !== undefined)
-    throw new Refusal(
-      'award_type Fellowship Award and performance_district cannot be sent together, because NSF often files a fellow under a home address. Use performance_state or awardee_states instead.',
-    );
+    throw new Refusal(wouldPlaceFellows('award_type Fellowship Award and performance_district'));
 }
 
 function checkRanges(applied: AppliedFilters): void {
@@ -413,12 +422,18 @@ function checkRanges(applied: AppliedFilters): void {
 function readQuery(query: string) {
   if (query.length > MAX_QUERY_LENGTH)
     throw new Refusal(tooLong('query', MAX_QUERY_LENGTH), { reason: 'unsupported_query' });
-  if (hasContacts(query))
+  // As sent, and as typed too, since the refusal of a misplaced NOT quotes that.
+  if (hasContacts(searchableText(query)) || hasContacts(query))
     throw new Refusal(
       'query holds an email address or phone number, which this server does not search for. Use person_last_name or awardee_name.',
       { reason: 'unsupported_query' },
     );
   const rewrite = rewriteQuery(query);
+  if (!rewrite.ok && isAwardNumbers(query))
+    throw new Refusal(
+      'query is a link to an award or an award number, which NSF does not search for. Call nsf_get_awards with it.',
+      { reason: 'unsupported_query' },
+    );
   if (!rewrite.ok)
     throw new Refusal(rewrite.message, {
       options: { literals: rewrite.literals },
@@ -430,28 +445,31 @@ function readQuery(query: string) {
 /** Bare entries in the caller's order. A blank one stays, so that a message can count places. */
 function readPrograms(entries: string[] = []): string[] {
   return entries.map((entry, index) =>
-    entry.trim() === '' ? '' : bareText(`Entry ${index + 1} of programs`, entry),
+    entry.trim() === '' ? '' : withoutAccents(bareText(`Entry ${index + 1} of programs`, entry)),
   );
 }
 
 /**
- * A value without double quotes, which this server adds itself where NSF needs them. NSF splits a
- * quoted surname into separate words, so `"De La Cruz"` would match every De, La, and Cruz.
+ * A name NSF records in plain letters. None of the awardees and programs seen has an accent, those
+ * of other countries included.
  */
-function unquoted(value: string): string {
-  return value.replace(/["“”]/g, ' ').replace(/\s+/g, ' ').trim();
+function withoutAccents(name: string): string;
+function withoutAccents(name: string | undefined): string | undefined;
+function withoutAccents(name: string | undefined): string | undefined {
+  return name && plainLetters(name);
 }
 
-/** A name or an abbreviation without quotes. */
+/** A name or an abbreviation in the characters NSF writes names in, without quotes. */
 function bareText(name: string, value: string): string;
 function bareText(name: string, value: string | undefined): string | undefined;
 function bareText(name: string, value: string | undefined): string | undefined {
   if (value === undefined) return;
-  if (hasContacts(value))
+  const text = straightApostrophes(searchableText(value));
+  if (hasContacts(text))
     throw new Refusal(
       `${name} holds an email address or phone number, which this server does not search for.`,
     );
-  const bare = unquoted(value);
+  const bare = unquoted(text);
   if (!/[\p{L}\p{N}]/u.test(bare)) throw new Refusal(`${name} has no letters or digits.`);
   return bare;
 }
@@ -466,6 +484,25 @@ function matching(
   const bare = unquoted(value);
   if (pattern.test(bare)) return bare;
   throw new Refusal(`${name} takes ${form}.`);
+}
+
+/** The name of the one country `text` means. */
+function country(text: string | undefined): string | undefined {
+  if (text === undefined) return;
+  const [found, other] = countriesCalled(text);
+  if (!found)
+    throw new Refusal(
+      "awardee_country fits no single country in NSF's list. Send its full name in English, such as United Kingdom or Congo (Kinshasa).",
+    );
+  if (other)
+    throw new Refusal(
+      `awardee_country is a code for ${found.name} in NSF's list and for ${other.name} in ISO 3166. Send the name of the country you mean.`,
+    );
+  if (found.isUsTerritory)
+    throw new Refusal(
+      'NSF files US territories as states, so send one in awardee_states, not in awardee_country.',
+    );
+  return found.name;
 }
 
 /** The deduplicated codes of a list of states; a list of blanks is unset. */
@@ -503,176 +540,4 @@ function calendarDate(name: string, value: string | undefined): string | undefin
   const bare = unquoted(value);
   if (isoDate.safeParse(bare).success) return bare;
   throw new Refusal(`${name} must be a real date written YYYY-MM-DD.`);
-}
-
-// --- Award dates ---------------------------------------------------------------------------------
-
-/** Whether an award-date window catches awards from before 1976 only by the day NSF loaded them. */
-function catchesHistoricalByMistake({ award_date_from: from, award_date_to: to }: AppliedFilters) {
-  return (
-    from !== undefined &&
-    from >= HISTORICAL_BEFORE &&
-    from <= HISTORICAL_LOAD &&
-    (to === undefined || to >= HISTORICAL_LOAD)
-  );
-}
-
-/** Whether an award-date window reaches back before 1976 but not on to the day of that load. */
-function missesHistorical({ award_date_from: from, award_date_to: to }: AppliedFilters) {
-  return to !== undefined && to < HISTORICAL_LOAD && (from ?? '') < HISTORICAL_BEFORE;
-}
-
-// --- People --------------------------------------------------------------------------------------
-
-/**
- * NSF finds every name that starts with a bare one, so `Li` finds Liu. In quotes it matches a whole
- * word, which finds hyphenated names too. Several words in quotes would each match alone, and so
- * would the halves of a hyphenated name, so those stay bare.
- */
-const wholeWord = (name: string | undefined) =>
-  name && /^[\p{L}\p{M}]+$/u.test(name) ? `"${name}"` : name;
-
-/** The letter of a first name given as an initial, for every name that starts with it. */
-const initialOf = (name = '') => /^(\p{L})\.?$/u.exec(name)?.[1];
-
-// --- NSF's names ---------------------------------------------------------------------------------
-
-/** NSF's name for each filter on the award route, and on the counting route where it differs. */
-function toParameters(applied: AppliedFilters): NormalizedFilters['parameters'] {
-  const awards: NsfParameter[] = [];
-  const refine: NsfParameter[] = [];
-  const add = (
-    input: keyof AppliedFilters,
-    value: string | undefined,
-    name: string,
-    counting: { name?: string; value?: string } = {},
-  ) => {
-    if (value === undefined) return;
-    awards.push({ input, name, value });
-    refine.push({ input, name: counting.name ?? name, value: counting.value ?? value });
-  };
-  const quoted = (value: string | undefined) => value && `"${value}"`;
-  const amount = (value: number | undefined) => value?.toString();
-  function usDate(value: string): string;
-  function usDate(value: string | undefined): string | undefined;
-  function usDate(value: string | undefined) {
-    return value && `${value.slice(5, 7)}/${value.slice(8)}/${value.slice(0, 4)}`;
-  }
-
-  add('query', applied.query, 'Keyword');
-  add('title_only', applied.title_only && 'true', 'AwardTitleOnly');
-  add('person_last_name', wholeWord(applied.person_last_name), 'pi.pi_last_name');
-  const firstName = applied.person_first_name;
-  add('person_first_name', initialOf(firstName) ?? wholeWord(firstName), 'pi.pi_frst_name');
-  add('include_co_pi', applied.include_co_pi ? 'true' : undefined, 'IncludeCoPI');
-  add('program_officer', quoted(applied.program_officer), 'poName', { name: 'sign_blck_name' });
-  add('awardee_name', quoted(applied.awardee_name), 'awardeeName', { name: 'organization' });
-  add('awardee_uei', applied.awardee_uei, 'ueiNumber', { name: 'inst.org_uei_num' });
-  add('awardee_states', applied.awardee_states?.join(','), 'awardeeStateCode', {
-    name: 'inst.st_code',
-  });
-  add('performance_state', applied.performance_state, 'perfStateCode', {
-    name: 'perf_inst.perf_st_code',
-  });
-  add('performance_district', applied.performance_district, 'perfDistrictCode', {
-    name: 'perf_inst.perf_st_cong_dist',
-  });
-  add('directorate', applied.directorate, 'org_code_dir');
-  add('division', applied.division, 'org_code_div');
-  const programCodes = (kind: ProgramKind) =>
-    applied.programs
-      ?.filter((program) => program.kind === kind)
-      .map(({ code }) => code)
-      .join(',') || undefined;
-  add('programs', programCodes('program'), 'ProgEleCode');
-  add('programs', programCodes('program') && 'Any', 'BooleanElement');
-  add('programs', programCodes('initiative'), 'ProgRefCode');
-  add('aln', applied.aln, 'cfdaNumber', { name: 'cfda_num' });
-  if (applied.award_type)
-    add('award_type', applied.award_type, 'transType', {
-      name: 'awd_istr_code',
-      value: AWARD_TYPE_CODES[applied.award_type],
-    });
-  if (applied.status === 'active') add('status', 'true', 'ActiveAwards');
-  if (applied.status === 'expired') add('status', 'true', 'ExpiredAwards');
-  if (applied.status === 'terminated') add('status', TERMINATION_PHRASE, 'keyword');
-  add('min_obligated', amount(applied.min_obligated), 'fundsObligatedAmtFrom');
-  add('max_obligated', amount(applied.max_obligated), 'fundsObligatedAmtTo');
-  add('award_date_from', usDate(applied.award_date_from), 'dateStart');
-  add('award_date_to', usDate(applied.award_date_to), 'dateEnd');
-  const startFrom = applied.start_date_from;
-  if (!catchesHistoricalByMistake(applied))
-    add('start_date_from', usDate(startFrom), 'startDateStart');
-  else {
-    const [input, name] = ['award_date_from', 'startDateStart'];
-    awards.push({ input, name: 'histAwd', value: 'false' });
-    if (startFrom) awards.push({ input: 'start_date_from', name, value: usDate(startFrom) });
-    const counted = startFrom && startFrom > HISTORICAL_BEFORE ? startFrom : HISTORICAL_BEFORE;
-    refine.push({ input, name, value: usDate(counted) });
-  }
-  add('start_date_to', usDate(applied.start_date_to), 'startDateEnd');
-  add('expiration_date_from', usDate(applied.expiration_date_from), 'expDateStart');
-  add('expiration_date_to', usDate(applied.expiration_date_to), 'expDateEnd');
-  if (!applied.performance_district || applied.award_type)
-    return { awards, refine: { parameters: refine } };
-  // NSF leaves fellowships out itself, so not even a count can place a fellow in a district.
-  const input = 'performance_district';
-  const others = AWARD_TYPES.filter((type) => type !== FELLOWSHIP);
-  return {
-    awards: [...awards, { input, name: 'transType', value: others.join(',') }],
-    refine: {
-      except: { input, name: 'awd_istr_code', value: AWARD_TYPE_CODES[FELLOWSHIP] },
-      parameters: refine,
-    },
-  };
-}
-
-// --- No match ------------------------------------------------------------------------------------
-
-function noMatchHints(
-  { query }: AwardFilterInput,
-  applied: AppliedFilters,
-  joinsTerms: boolean,
-): string[] {
-  const hints: string[] = [];
-  if (joinsTerms) hints.push('Try OR between terms or fewer words.');
-  // Phrases aside, since NSF takes no wildcard in one.
-  if (
-    /\p{L}{3,}(?![\p{L}*?])/u.test(applied.query?.replace(/"[^"]*"|\b(?:AND|OR|NOT)\b/g, '') ?? '')
-  )
-    hints.push(
-      'Each word matches only as written, so end it with * for its other forms: microb* finds microbe, microbes, and microbial.',
-    );
-  if (applied.title_only) hints.push('Drop title_only to search abstracts too.');
-  if (query && /^\d{7}$/.test(query)) hints.push('For an award number, call nsf_get_awards.');
-  if (query && /\w:\w/.test(query)) hints.push('NSF has no field prefixes; use the named inputs.');
-  if (applied.programs?.some(({ name }) => name === undefined))
-    hints.push('NSF matches nothing for a program code it does not know; try the program by name.');
-  if (applied.awardee_name)
-    hints.push(
-      'awardee_name must be part of the name NSF records, such as Massachusetts Institute of Technology for MIT. Some universities are recorded as their foundation.',
-    );
-  if (applied.person_last_name?.includes(' '))
-    hints.push('person_last_name has several words; try one of them.');
-  if (applied.person_first_name && !initialOf(applied.person_first_name))
-    hints.push(
-      'person_first_name must be the name NSF records, such as Christopher, not Chris; its first letter alone finds every name that starts with it.',
-    );
-  if (applied.performance_district && !applied.performance_district.endsWith('00'))
-    hints.push(
-      'A state with one district has 00, as in VT00, and an award keeps the district it was filed under.',
-    );
-  if (applied.directorate || applied.division)
-    hints.push('Check the code with nsf_list_reference topic organizations.');
-  const dates = [
-    applied.award_date_from,
-    applied.award_date_to,
-    applied.start_date_from,
-    applied.start_date_to,
-    applied.expiration_date_from,
-    applied.expiration_date_to,
-  ];
-  if (query && dates.some((date) => date !== undefined && date < FIRST_ABSTRACTS))
-    hints.push('Awards before about 1990 rarely have an abstract to search.');
-  return hints;
 }

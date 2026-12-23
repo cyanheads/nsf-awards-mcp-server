@@ -1,7 +1,7 @@
 /**
  * @fileoverview Property test for the promise behind a cursor: a set read over many calls gives the
- * result of one uninterrupted read, whatever the size of its pages, the order they arrive in, and
- * where and why each call stopped.
+ * result of one uninterrupted read, whatever lists it is in, the size of its pages, the order they
+ * arrive in, and where and why each call stopped.
  * @module tests/services/cohort/resume.property.test
  */
 
@@ -11,7 +11,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { CohortReader } from '@/services/cohort/cohort-reader.js';
 import type { AwardRow } from '@/services/nsf/award-mapper.js';
 import { awardRow, knownAwards } from '../../helpers/cohort-rows.js';
-import { cohortOf } from '../../helpers/cohorts.js';
+import { cohortOf, cohortOfLists, listName, nameOf } from '../../helpers/cohorts.js';
 import { outage, SimulatedNsf } from '../../helpers/simulated-nsf.js';
 
 const SEED = 20_261_222;
@@ -66,6 +66,8 @@ const world = fc.record({
     maxLength: 6,
     size: 'max',
   }),
+  /** The list each award is in. */
+  lists: fc.array(fc.nat(2), { maxLength: 9, minLength: 1 }),
   /** Whether two calls share the cursor. */
   isShared: fc.boolean(),
   openMs: fc.integer({ max: 3_000, min: 0 }),
@@ -73,18 +75,23 @@ const world = fc.record({
 });
 
 it('many calls give the result of one', async () => {
-  const seen = { calls: 0, failed: 0, longest: 0 };
+  const seen = { calls: 0, failed: 0, longest: 0, split: 0 };
   await fc.assert(
     fc.asyncProperty(world, async (world) => {
-      const { awards, count, fates, isShared, leaving, openMs, pageSize } = world;
+      const { awards, count, fates, isShared, leaving, lists, openMs, pageSize } = world;
       const rows = awards.map(({ raw }) => awardRow(raw));
       const list = Array.from({ length: count }, (_, index) => ({
         ...rows[index % rows.length]!,
         id: String(2_400_000 + index),
       }));
       fc.pre(list.filter(({ money }) => !money).length <= list.length / 2);
-      const cohort = cohortOf(list.length);
+      const inList = (name: string) =>
+        list.filter((_award, index) => listName(lists[index % lists.length] ?? 0) === name);
+      const sizes = [0, 1, 2].map((index) => inList(listName(index)).length);
+      if (sizes.filter((size) => size > 0).length > 1) seen.split += 1;
+      const cohort = cohortOfLists(...sizes);
       const nsf = new SimulatedNsf(list, now);
+      nsf.find = (parameters) => inList(nameOf(parameters));
       const fateOf = (index: number) => fates[index % fates.length]!;
       nsf.openMs = openMs;
       nsf.pageSize = pageSize;
@@ -133,4 +140,5 @@ it('many calls give the result of one', async () => {
   expect(seen.calls).toBeGreaterThan(50);
   expect(seen.failed).toBeGreaterThan(8);
   expect(seen.longest).toBeGreaterThan(3);
+  expect(seen.split).toBeGreaterThan(10);
 });

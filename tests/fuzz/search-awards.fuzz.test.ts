@@ -81,25 +81,38 @@ describe('nsf_search_awards', () => {
     );
   });
 
-  it('keeps any name inside its own quotes', async () => {
+  it('keeps any name inside its own quotes, and a surname in at most two spellings', async () => {
     nsfHolds(nsf, 0);
     const queries = newQueries();
     const name = fc.string({
       maxLength: 30,
-      unit: fc.constantFrom('a', 'É', '7', ' ', '"', '“', '&', ',', '\\'),
+      unit: fc.constantFrom('a', 'É', '7', '₂', 'ﬁ', '™', '’', ' ', '"', '“', '&', ',', '\\'),
     });
+    for (const [input, parameter] of [
+      ['awardee_name', 'awardeeName'],
+      ['performance_site', 'perfLocation'],
+    ] as const)
+      await fc.assert(
+        fc.asyncProperty(name, async (value) => {
+          const result = await runToolContract(searchAwardsTool, { [input]: value });
+          if (result.isError) {
+            expect(queries()).toEqual([]);
+            expect(value).not.toMatch(/[aÉ7₂ﬁ]/);
+            return;
+          }
+          const quoted = value.trim() !== '' && {
+            [parameter]: expect.stringMatching(/^"[^"“”]+"$/),
+          };
+          expect(queries()).toEqual([{ ...quoted, offset: '0', rpp: '25' }]);
+        }),
+        { numRuns: 60, seed: SEED },
+      );
     await fc.assert(
-      fc.asyncProperty(name, async (awardee_name) => {
-        const result = await runToolContract(searchAwardsTool, { awardee_name });
-        if (result.isError) {
-          expect(queries()).toEqual([]);
-          expect(awardee_name).not.toMatch(/[aÉ7]/);
-          return;
-        }
-        const quoted = awardee_name.trim() !== '' && {
-          awardeeName: expect.stringMatching(/^"[^"“”]+"$/),
-        };
-        expect(queries()).toEqual([{ ...quoted, offset: '0', rpp: '25' }]);
+      fc.asyncProperty(name, async (person_last_name) => {
+        const result = await runToolContract(searchAwardsTool, { person_last_name });
+        if (result.isError || person_last_name.trim() === '') return void queries();
+        const [{ 'pi.pi_last_name': sent } = {}] = queries();
+        expect(sent).toMatch(/^(?:"[aEfÉi]+(?: [aEfi]+)?"|[^"“”’]+)$/);
       }),
       { numRuns: 60, seed: SEED },
     );

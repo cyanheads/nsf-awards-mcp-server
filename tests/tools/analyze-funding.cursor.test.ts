@@ -5,6 +5,7 @@
  */
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { describe, expect, it, vi } from 'vitest';
 import {
   disposeNsfServices,
@@ -17,6 +18,7 @@ import {
   analysisFailure,
   analyze,
   analyzeToEnd,
+  bareAwards,
   figuresOf,
   nsfSends,
   rawAwards,
@@ -24,9 +26,9 @@ import {
   startAnalysis,
   worth,
 } from '../helpers/analysis.js';
-import type { RawAward } from '../helpers/award-rows.js';
+import { awardsBody, type RawAward, rawFellow } from '../helpers/award-rows.js';
 import { cohortOf } from '../helpers/cohorts.js';
-import { AWARDS, settle, useFakeNsf, webPage } from '../helpers/fake-nsf.js';
+import { AWARDS, REFINE, settle, useFakeNsf, webPage } from '../helpers/fake-nsf.js';
 import { queriesTo } from '../helpers/sent-queries.js';
 import { unescapeMarkdown } from '../helpers/tool-results.js';
 
@@ -71,12 +73,14 @@ const TOTALS = [
   'by_obligation_year',
   'by_program',
   'by_state',
+  'largest_awards',
   'median_obligated',
   'next_top_offset',
   'obligated_total',
   'terminated',
   'unallocated_amount',
   'unreadable_awards',
+  'unsplit_awards',
 ] as const satisfies (keyof AnalysisOutput)[];
 
 /** Places in the list that NSF was asked for, with the ones asked for twice named twice. */
@@ -144,6 +148,21 @@ describe('a set too large for one call', () => {
     });
   });
 
+  it('counts no person of a district as read, so the number never goes down', async () => {
+    // Three pages of 100 in the first call, eight of those awards to people, then the last five.
+    const people = new Set([3, 50, 99, 120, 121, 250, 251, 299]);
+    const awards = rawAwards(305).map((award, index) =>
+      people.has(index) ? rawFellow({ id: award.id, transType: 'Standard Grant' }) : award,
+    );
+    nsfSends(nsf, awards, { msPerRow: 400 });
+    const results = await analyzeToEnd({ performance_district: 'WA07' });
+    expect(results.map(({ awards_read, cohort_total }) => [awards_read, cohort_total])).toEqual([
+      [292, 500],
+      [297, 297],
+    ]);
+    expect(results[0]?.notice).toContain('Read 292 of 500 awards.');
+  });
+
   it('does not ask again for a filter, a count, or a list', async () => {
     const paced = nsfSends(nsf, rawAwards(1_200), { msPerRow: SLOW });
     const { output } = await analyze(FILTERS);
@@ -166,8 +185,12 @@ describe('a set too large for one call', () => {
     const paced = nsfSends(nsf, rawAwards(1_200), { msPerRow: SLOW });
     const { output } = await analyze(FILTERS);
     paced.msPerRow = 0;
-    const last = await analyze({ cursor: output.cursor });
-    expect(last.output.complete).toBe(true);
+    const last = await analyze({ cursor: output.cursor, top: 500 });
+    expect(last.output).toMatchObject({
+      awards_totaled: 1_200,
+      complete: true,
+      largest_awards: { award_count: 500, rows: { length: 500 } },
+    });
     expect(last.output).not.toHaveProperty('cursor');
     expect(last.output.notice).not.toContain('Call nsf_analyze_funding again');
   });
@@ -179,6 +202,120 @@ describe('a set too large for one call', () => {
     if (!outcome.ok) throw outcome.error;
     expect(readAnalysis(outcome.value).output).toMatchObject({ awards_read: 950, complete: true });
     expect(elapsedMs).toBeLessThan(27_000);
+  });
+});
+
+describe('a set in windows of start dates', () => {
+  const noRealCount = () => nsf.answerAll(REFINE, () => new Response('', { status: 404 }));
+  /** Awards that all start in 2026, which takes six rounds of counts to find out. */
+  const inOneYear = (count: number) =>
+    bareAwards(count, (index) => ({
+      startDate: `${String((index % 12) + 1).padStart(2, '0')}/01/2026`,
+    }));
+  const COUNTING =
+    'At least 10,000 awards match, and NSF had not finished counting them when this call ended. Call nsf_analyze_funding again with this cursor to go on.';
+  /** Lets three pages through, enough to show that the set is being read. */
+  const threePages = (offset: number) => (offset >= 300 ? webPage(503) : undefined);
+  const countsSent = () => queriesTo(nsf, AWARDS).filter(({ rpp }) => rpp === '0').length;
+
+  it('gets on with every call, and is totaled as one by the last', async () => {
+    noRealCount();
+    // Award 1 gets $1, award 2 $2, and so on.
+    const awards = bareAwards(10_400, (index) => worth(index + 1));
+    nsfSends(nsf, awards, { isDated: true, msPerRow: 20 });
+    const results = await analyzeToEnd(FILTERS);
+    // 100 awards take 2 s, so later pages have 500 and take 10 s. The first window ends with one of
+    // 360 at 29.2 s, which leaves its connection time for 500 more and then 290.
+    expect(results.map(({ awards_read }) => awards_read)).toEqual([6_450, 10_400]);
+    expect(results.map(({ cohort_total }) => cohort_total)).toEqual([10_400, 10_400]);
+    expect(results.at(-1)).toMatchObject({
+      awards_totaled: 10_400,
+      median_obligated: 5_200.5,
+      obligated_total: 54_085_200,
+    });
+    // The whole set and its halves are counted by the first call, and no window again.
+    expect(countsSent()).toBe(3);
+  });
+
+  it('that NSF counts too slowly for one call is counted further by the next', async () => {
+    noRealCount();
+    const paced = nsfSends(nsf, inOneYear(12_000), { countMs: 9_000, isDated: true });
+    const { elapsedMs, outcome } = await settle(() => startAnalysis(FILTERS));
+    if (!outcome.ok) throw outcome.error;
+    const { output, text } = readAnalysis(outcome.value);
+    expect(elapsedMs).toBe(45_000);
+    expect(output).toMatchObject({ awards_read: 0, cohort_total: 10_000, complete: false });
+    expect(output.cursor).toMatch(/^[0-9a-f]{32}$/);
+    for (const field of TOTALS) expect(output).not.toHaveProperty(field);
+    expect(output.notice).toContain(COUNTING);
+    expect(unescapeMarkdown(text)).toContain(COUNTING);
+    const counted = countsSent();
+    Object.assign(paced, { countMs: 0, respond: threePages });
+    const next = await analyze({ cursor: output.cursor });
+    expect(next.output).toMatchObject({ awards_read: 300, cohort_total: 12_000, complete: false });
+    expect(next.output.notice).toContain('Read 300 of 12,000 awards.');
+    // Every window once: one count for the set and two for each of five rounds.
+    expect([counted, countsSent()]).toEqual([9, 11]);
+  });
+
+  it('that turns out too large only in a later call is refused there', async () => {
+    noRealCount();
+    const paced = nsfSends(nsf, inOneYear(25_001), { countMs: 9_000, isDated: true });
+    const { output } = await analyze(FILTERS);
+    expect(output.notice).toContain(COUNTING);
+    paced.countMs = 0;
+    for (let call = 0; call < 2; call += 1) {
+      const { error } = await analysisFailure({ cursor: output.cursor });
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.ValidationError,
+        data: { reason: 'cohort_too_large' },
+      });
+    }
+    expect(queriesTo(nsf, AWARDS).every(({ rpp }) => rpp === '0')).toBe(true);
+  });
+
+  it('whose windows are not counted in time gives a cursor, not an error', async () => {
+    noRealCount();
+    nsf.answer(AWARDS, () => Response.json(awardsBody([], 10_000)));
+    const paced = nsfSends(nsf, inOneYear(12_000), { countMs: 60_000, isDated: true });
+    const { output } = await analyze(FILTERS);
+    expect(output).toMatchObject({ awards_read: 0, complete: false });
+    expect(output.notice).toContain(COUNTING);
+    Object.assign(paced, { countMs: 0, respond: threePages });
+    const next = await analyze({ cursor: output.cursor });
+    expect(next.output).toMatchObject({ awards_read: 300, cohort_total: 12_000 });
+  });
+
+  it('fails when NSF is down as its windows are counted', async () => {
+    noRealCount();
+    nsf.answer(AWARDS, () => Response.json(awardsBody([], 10_000)));
+    nsf.answerAll(AWARDS, () => webPage(503));
+    const { error } = await analysisFailure(FILTERS);
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      data: { reason: 'nsf_unavailable', retryable: true },
+    });
+  });
+
+  it('is counted beside a search, which never waits behind it for long', async () => {
+    noRealCount();
+    nsfSends(nsf, inOneYear(12_000), { countMs: 2_000, isDated: true, respond: threePages });
+    const analysis = startAnalysis(FILTERS);
+    await vi.advanceTimersByTimeAsync(5_000);
+    // Two counts are under way, and the third connection is free.
+    const { client } = getNsfServices();
+    const search = client.readAwards(
+      { count: 0, parameters: [] },
+      client.startCall(createMockContext()),
+    );
+    let isDone = false;
+    void search.then(() => {
+      isDone = true;
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(isDone).toBe(true);
+    await vi.runAllTimersAsync();
+    expect(readAnalysis(await analysis).output.awards_read).toBe(300);
   });
 });
 
@@ -376,6 +513,73 @@ describe('filters sent with a cursor', () => {
     const { output } = await analyze(ORIGINAL);
     const { error } = await analysisFailure({ aln: 'zyx', cursor: output.cursor });
     expect(error.data.reason).toBe('invalid_filter');
+  });
+
+  describe('and a fiscal_year', () => {
+    const YEAR: AnalysisInput = { aln: '47.050', fiscal_year: 2025, status: 'terminated' };
+
+    it.each<[string, AnalysisInput]>([
+      ['no year', {}],
+      ['its own year', { fiscal_year: 2025 }],
+      ['its own year and filters', YEAR],
+      ['its filters alone', { aln: '47.050', status: 'terminated' }],
+      ['a blank year', { fiscal_year: '' as unknown as number }],
+    ])('page a finished year with %s', async (_case, sent) => {
+      nsfSends(nsf, many, { isDated: true });
+      const { output } = await analyze(YEAR);
+      expect(output).toMatchObject({ fiscal_year: 2025, obligated_total: 3_000_000 });
+      const requests = nsf.requests.length;
+      const next = await analyze({ ...sent, cursor: output.cursor, top_offset: 10 });
+      expect(next.output).toMatchObject({ fiscal_year: 2025, obligated_total: 3_000_000 });
+      expect(next.output.by_awardee?.rows).toHaveLength(5);
+      expect(nsf.requests).toHaveLength(requests);
+    });
+
+    it.each<[string, AnalysisInput, AnalysisInput]>([
+      ['another year', YEAR, { fiscal_year: 2024 }],
+      ['a year no analysis covers', YEAR, { fiscal_year: 1950 }],
+      ['a year for whole lives', { aln: '47.050' }, { fiscal_year: 2025 }],
+      [
+        'a year for whole lives chosen by date',
+        { expiration_date_from: '2024-10-01' },
+        { fiscal_year: 2025 },
+      ],
+      ['a year for whole lives chosen by status', { status: 'active' }, { fiscal_year: 2025 }],
+      ['a date filter', YEAR, { expiration_date_from: '2024-10-01' }],
+      ['a date filter and its own year', YEAR, { award_date_to: '2030-01-01', fiscal_year: 2025 }],
+      ['another status', YEAR, { status: 'active' }],
+    ])('are refused as another set when they are %s', async (_case, original, sent) => {
+      nsfSends(nsf, many, { isDated: true });
+      const { output } = await analyze(original);
+      const requests = nsf.requests.length;
+      const { error } = await analysisFailure({ ...sent, cursor: output.cursor });
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.ValidationError,
+        data: { reason: 'cursor_mismatch' },
+      });
+      expect(nsf.requests).toHaveLength(requests);
+      expect((await analyze({ cursor: output.cursor })).output.complete).toBe(true);
+    });
+
+    it('continue an unfinished year, which shows it from the first call on', async () => {
+      const awards = rawAwards(900, (index) =>
+        index % 100 === 0 ? { date: '11/01/2024', expDate: '01/01/1900' } : {},
+      );
+      const paced = nsfSends(nsf, awards, { isDated: true, msPerRow: 250 });
+      const first = await analyze({ aln: '47.050', fiscal_year: 2025 });
+      expect(first.output).toMatchObject({ cohort_total: 900, complete: false, fiscal_year: 2025 });
+      for (const total of TOTALS) expect(first.output).not.toHaveProperty(total);
+      expect(first.text).toContain('**Fiscal year:** 2025');
+      paced.msPerRow = 0;
+      const last = await analyze({ cursor: first.output.cursor, fiscal_year: 2025 });
+      expect(last.output).toMatchObject({
+        awards_read: 900,
+        awards_totaled: 900,
+        complete: true,
+        fiscal_year: 2025,
+        obligated_total: 180_000_000,
+      });
+    });
   });
 
   it('can leave out the name that goes with a first name', async () => {
