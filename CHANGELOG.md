@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.1.2](changelog/0.1.x/0.1.2.md) — 2026-12-22
+
+Analyze the money of one fiscal year, list the largest awards, total sets of up to 25,000, and filter by awardee country or performance site.
+
 ## [0.1.1](changelog/0.1.x/0.1.1.md) — 2026-12-22
 
 Search US National Science Foundation awards, read full records, and total their funding by fiscal year, directorate, division, program, awardee, and state, with optional SQL over the results. No API key.

@@ -1,6 +1,6 @@
 # nsf-awards-mcp-server - Directory Structure
 
-Generated on: 2026-12-22 18:18:11
+Generated on: 2026-12-23 01:07:24
 
 ```text
 nsf-awards-mcp-server/
@@ -152,31 +152,42 @@ nsf-awards-mcp-server/
 │   │       │   ├── get-awards.tool.ts
 │   │       │   ├── list-reference.tool.ts
 │   │       │   └── search-awards.tool.ts
+│   │       ├── analysis-notices.ts
 │   │       ├── clamp-limit.ts
 │   │       ├── render-award.ts
 │   │       ├── render-table.ts
 │   │       └── sql-only.ts
 │   ├── services/
 │   │   ├── cohort/
+│   │   │   ├── award-list.ts
 │   │   │   ├── breakdowns.ts
 │   │   │   ├── caller-sql.ts
 │   │   │   ├── cohort-reader.ts
 │   │   │   ├── cohort-store.ts
 │   │   │   ├── cohort-tables.ts
-│   │   │   └── cohort.ts
+│   │   │   ├── cohort.ts
+│   │   │   ├── fiscal-year-set.ts
+│   │   │   └── start-windows.ts
 │   │   └── nsf/
 │   │       ├── award-filters.ts
 │   │       ├── award-mapper.ts
+│   │       ├── award-numbers.ts
 │   │       ├── contact-details.ts
+│   │       ├── countries.ts
+│   │       ├── filter-notices.ts
+│   │       ├── filter-parameters.ts
 │   │       ├── fold-name.ts
 │   │       ├── html-to-markdown.ts
 │   │       ├── match-counts.ts
 │   │       ├── nsf-client.ts
 │   │       ├── nsf-services.ts
 │   │       ├── organizations.ts
+│   │       ├── plain-text.ts
 │   │       ├── programs.ts
 │   │       ├── query-grammar.ts
-│   │       └── reference-data.ts
+│   │       ├── reference-data.ts
+│   │       ├── spellings.ts
+│   │       └── us-date.ts
 │   └── index.ts
 ├── tests/
 │   ├── config/
@@ -207,6 +218,7 @@ nsf-awards-mcp-server/
 │   │   └── without-sql.ts
 │   ├── services/
 │   │   ├── cohort/
+│   │   │   ├── award-list.test.ts
 │   │   │   ├── breakdowns.property.test.ts
 │   │   │   ├── breakdowns.test.ts
 │   │   │   ├── cohort-reader.test.ts
@@ -215,12 +227,16 @@ nsf-awards-mcp-server/
 │   │   │   ├── cohort-tables.test.ts
 │   │   │   ├── cohort.property.test.ts
 │   │   │   ├── cohort.test.ts
+│   │   │   ├── fiscal-year-set.test.ts
 │   │   │   ├── read-cohort-page.test.ts
-│   │   │   └── resume.property.test.ts
+│   │   │   ├── resume.property.test.ts
+│   │   │   └── start-windows.test.ts
 │   │   └── nsf/
 │   │       ├── award-filters.test.ts
 │   │       ├── award-mapper.test.ts
+│   │       ├── award-numbers.test.ts
 │   │       ├── contact-details.test.ts
+│   │       ├── countries.test.ts
 │   │       ├── fold-name.test.ts
 │   │       ├── html-to-markdown.test.ts
 │   │       ├── match-counts.test.ts
@@ -228,9 +244,11 @@ nsf-awards-mcp-server/
 │   │       ├── nsf-services.test.ts
 │   │       ├── organizations.entries.test.ts
 │   │       ├── organizations.test.ts
+│   │       ├── plain-text.test.ts
 │   │       ├── programs.test.ts
 │   │       ├── query-grammar.test.ts
-│   │       └── reference-data.test.ts
+│   │       ├── reference-data.test.ts
+│   │       └── spellings.test.ts
 │   ├── smoke/
 │   │   ├── funding-tables.smoke.test.ts
 │   │   ├── get-awards.smoke.test.ts
