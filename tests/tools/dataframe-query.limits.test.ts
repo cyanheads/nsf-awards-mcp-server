@@ -56,7 +56,11 @@ describe('the length of sql', () => {
 
 describe('a function', () => {
   const RECOVERY =
-    'Leave out the function the message names. To list years or other values, write them out, as in unnest([2023, 2024, 2025]).';
+    'Leave out the function the message names. To list years, use FROM range(2015, 2026) AS years(year); write other values out, as in unnest([2023, 2024, 2025]).';
+  const messageFor = (name: string) =>
+    name === 'range' || name === 'generate_series'
+      ? `The function ${name} works only in place of a table, as in FROM range(2015, 2026) AS years(year).`
+      : `The function ${name} is not available here.`;
 
   /** One harmless call of each function that is refused. */
   const REFUSED: Record<string, string> = {
@@ -106,7 +110,7 @@ describe('a function', () => {
   it.each(Object.entries(REFUSED))(
     '%s is refused before anything is prepared',
     async (name, statement) => {
-      await expectRefused(statement, `The function ${name} is not available here.`);
+      await expectRefused(statement, messageFor(name));
     },
   );
 
@@ -134,12 +138,9 @@ describe('a function', () => {
     ['by its schema', `SELECT main.repeat('x', 3)`, 'repeat'],
     ['by its catalog', `SELECT system.main.repeat('x', 3)`, 'repeat'],
     ['after a dot', `SELECT 'x'.repeat(3)`, 'repeat'],
-    ['as a table', 'SELECT * FROM range(3)', 'range'],
-    [
-      'in a lateral join',
-      'SELECT * FROM (SELECT 1) a, LATERAL (FROM generate_series(1, 2))',
-      'generate_series',
-    ],
+    ['in the argument of a table', 'SELECT * FROM range(len(range(3)))', 'range'],
+    ['in a list beside a table', 'SELECT range(3) FROM range(3)', 'range'],
+    ['in a lateral join', `SELECT * FROM (SELECT 1) a, LATERAL (SELECT repeat('x', 3))`, 'repeat'],
     ['in a lambda', `SELECT list_transform([1], lambda x: repeat('a', x))`, 'repeat'],
     ['in a CTE', 'WITH a AS (SELECT range(3)) SELECT 1', 'range'],
     ['in the bounds of a page', 'SELECT 1 LIMIT len(range(3))', 'range'],
@@ -148,7 +149,27 @@ describe('a function', () => {
     ['in a branch of a union', 'SELECT 1 UNION ALL SELECT len(range(3))', 'range'],
     ['as a table that has an ordinary namesake', 'SELECT * FROM histogram(t, n)', 'histogram'],
   ])('is found %s', async (_case, statement, name) => {
-    await expectRefused(statement, `The function ${name} is not available here.`);
+    await expectRefused(statement, messageFor(name));
+  });
+
+  it('that lists years fills the gaps of a result', async () => {
+    const statement =
+      'SELECT year, count(n) AS awards FROM range(2015, 2019) AS years(year) LEFT JOIN (SELECT 2014 + n AS y, n FROM numbers WHERE n IN (1, 3)) ON y = year GROUP BY year ORDER BY year';
+    expect(await rowsOf(await numbersCanvas(sql), statement)).toEqual([
+      { awards: '1', year: '2015' },
+      { awards: '0', year: '2016' },
+      { awards: '1', year: '2017' },
+      { awards: '0', year: '2018' },
+    ]);
+    expect(
+      await rowsOf(await emptyCanvas(), 'SELECT * FROM (SELECT 1) a, generate_series(1, 2) s(n)'),
+    ).toMatchObject([{ n: '1' }, { n: '2' }]);
+  });
+
+  it('that lists a trillion rows as a table is read a page at a time', async () => {
+    const statement = 'SELECT n FROM range(1000000000000) AS r(n)';
+    const { output } = await query(await emptyCanvas(), statement, { limit: 2, offset: 5 });
+    expect(output.rows).toEqual([{ n: '5' }, { n: '6' }]);
   });
 
   it('is not seen in a string, a comment, or a name', async () => {
@@ -230,10 +251,11 @@ describe('a page', () => {
   });
 
   it('is measured from its own first row', async () => {
-    const wide = `SELECT n, s FROM numbers, ${TEXT} ORDER BY n`;
-    const { output } = await query(await numbersCanvas(sql), wide, { limit: 50, offset: 9_000 });
-    expect(output.rows.map(({ n }) => n)).toEqual(Array.from({ length: 50 }, (_, i) => 9_000 + i));
-    expect(output.next_offset).toBe(9_050);
+    // The 100 rows before the page hold 6 MB, more than a page may.
+    const wide = `SELECT n, s FROM numbers, ${TEXT} WHERE n < 200 ORDER BY n`;
+    const { output } = await query(await numbersCanvas(sql), wide, { limit: 50, offset: 100 });
+    expect(output.rows.map(({ n }) => n)).toEqual(Array.from({ length: 50 }, (_, i) => 100 + i));
+    expect(output.next_offset).toBe(150);
   });
 
   it('of one long value is refused by name', async () => {
@@ -277,7 +299,7 @@ describe('a page', () => {
     const page = { limit: 1_000 };
     const { output } = await query(canvas_id, `SELECT * FROM ${awards_table} ORDER BY id`, page);
     expect(output.rows).toHaveLength(1_000);
-    expect(output.columns).toHaveLength(26);
+    expect(output.columns).toHaveLength(27);
     expect(output.next_offset).toBe(1_000);
     expect(output.rows.map(({ id }) => id)).toEqual(
       Array.from({ length: 1_000 }, (_, index) => String(2_400_000 + index)),

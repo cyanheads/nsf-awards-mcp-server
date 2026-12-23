@@ -42,12 +42,10 @@ const REFUSED = new Set([
   'array_resize',
   'bitstring',
   'bitstring_agg',
-  'generate_series',
   'histogram_values',
   'json_pretty',
   'list_resize',
   'lpad',
-  'range',
   'repeat',
   'repeat_row',
   'rpad',
@@ -71,6 +69,13 @@ const REFUSED = new Set([
 
 /** Refused in place of a table, where it makes as many rows as it is told. It is also an aggregate. */
 const REFUSED_AS_TABLE = 'histogram';
+
+/**
+ * Allowed only in place of a table, as in `FROM range(2015, 2026) AS years(year)`. There DuckDB makes
+ * the rows a batch at a time while the statement runs, where the time limit reaches. In an
+ * expression it makes the whole list at once, and already while it prepares the statement.
+ */
+const SERIES = new Set(['generate_series', 'range']);
 
 /** Functions whose pattern can ask for any width. */
 const PATTERNED = new Set(['format', 'printf']);
@@ -100,6 +105,8 @@ function refusedCall(tree: unknown): string | undefined {
     if (typeof called === 'string') {
       const name = called.toLowerCase();
       if (REFUSED.has(name)) return notAvailable(name);
+      if (SERIES.has(name))
+        return `The function ${name} works only in place of a table, as in FROM range(2015, 2026) AS years(year).`;
       if (PATTERNED.has(name)) {
         const pattern = WrittenPatternSchema.safeParse(node).data?.arguments[0].expression.literal;
         if (!pattern || WIDE_PATTERN.test(pattern.text))
@@ -109,6 +116,11 @@ function refusedCall(tree: unknown): string | undefined {
     if (typeof table === 'object' && table !== null && 'function_name' in table) {
       const name = String(table.function_name).toLowerCase();
       if (name === REFUSED_AS_TABLE) return notAvailable(name);
+      if (SERIES.has(name)) {
+        // Its arguments are expressions, so they are still checked.
+        left.push({ ...node, function: { ...table, function_name: undefined } });
+        continue;
+      }
     }
     for (const child of Object.values(node)) left.push(child);
   }

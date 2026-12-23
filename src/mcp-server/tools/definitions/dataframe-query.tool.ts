@@ -143,7 +143,7 @@ export const dataframeQueryTool = sqlOnly(
         code: JsonRpcErrorCode.ValidationError,
         when: 'The SELECT calls a function that reads files, the network, or engine settings, runs SQL held in a string, waits, or makes long values or many rows from a count.',
         recovery:
-          'Leave out the function the message names. To list years or other values, write them out, as in unnest([2023, 2024, 2025]).',
+          'Leave out the function the message names. To list years, use FROM range(2015, 2026) AS years(year); write other values out, as in unnest([2023, 2024, 2025]).',
       },
       {
         reason: 'denied_function_in_plan',
