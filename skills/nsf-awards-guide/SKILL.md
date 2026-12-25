@@ -4,7 +4,7 @@ description: Gates and identifier hops for the nsf_* tools over National Science
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.1"
+  version: "1.2"
 ---
 
 ## Scope
@@ -17,7 +17,7 @@ Who NSF funded, for what, and how much it committed, read live from NSF's award 
 |:--|:--|:--|
 | Award number (`1901031`) | every award row | nsf_get_awards. USAspending files a grant or cooperative agreement as `ASST_NON_1901031_049`. OpenAlex lists papers that acknowledge the bare number, and can hold more than NSF's own list |
 | DOI | publications in nsf_get_awards | Crossref or OpenAlex |
-| UEI | the awardee on a row, and the key of a `by_awardee` row | the awardee UEI filter here, and the recipient in USAspending |
+| UEI | the awardee on a row, and the key of a `by_awardee` row | the awardee UEI filter here, and the recipient in USAspending. A `by_awardee` UEI row joins pre-UEI awards matching the same name and state (without conflicting countries), so it can hold more awards than filtering by `awardee_uei` returns |
 | ALN (`47.049`) | award rows, or nsf_list_reference | Grants.gov and USAspending. It covers a whole directorate, and one call can list many, so it never identifies a program |
 | Division code | nsf_list_reference topic organizations | the division filter. One field can have two; see Gates |
 | Program code (`127100`), initiative code (`1045`) | full records in nsf_get_awards, or `applied_filters` after a search by name | the programs filter, and the code columns in SQL |
@@ -33,6 +33,7 @@ Who NSF funded, for what, and how much it committed, read live from NSF's award 
 - **A program's total includes awards it only co-funds,** and NSF doesn't publish each program's share. The row for its code in `by_program` is the awards it managed. Report that figure as "awards managed by the program", since other programs can have paid into those too. An initiative such as CAREER tags awards that many programs manage, so read its total and not a `by_program` row.
 - **The money in `terminated` is what NSF had committed, not what was cut.** NSF often leaves the obligation untouched: 1901031, ended in 2025, still shows its full $1,006,773 here, while USAspending shows $704,517 paid. Look up each award in USAspending before saying what was lost. Its payment data can start partway through an older award, so compare the obligation in its account data with the total obligation before subtracting. Date any count, because an award that is reinstated seems to lose the mark. Some terminated awards still read as active, so count them by `terminated`.
 - **An award at $0 had all its money taken back.** That can mean it moved with its investigator to a new institution under a new number: 1914552 shows $0 here, and 2006194 has its title, its investigator, and the money. Search the title before you call it cancelled.
+- **Collaborative projects are split into one award per institution.** When `collaborative_awards` is above 0, the number of projects is fewer than the number of awards, though dollars are not counted twice because each award holds its own share. NSF does not link partner awards; to find them, search the quoted title with `title_only: true`.
 
 ### Before describing a field or division over time
 
@@ -43,12 +44,12 @@ Who NSF funded, for what, and how much it committed, read live from NSF's award 
 
 ### Before saying NSF funded nothing
 
-- **An institution's full name can still miss,** because the awardee can be its foundation or university system. "Georgia Institute of Technology" matches no awardee; more than 5,000 awards are under Georgia Tech Research Corporation. When an institution finds little, put its everyday name in the query with its state, read the awardee on those rows, and filter by that.
+- **An institution's full name can still miss,** because the awardee can be its foundation or university system. Common official names (such as `Georgia Institute of Technology` or `Pennsylvania State University`) are rewritten for `awardee_name`, and a leading `The ` is dropped, but other institutions are still recorded under a foundation or shortened form. When an institution finds little, try the campus or city word alone, or put its everyday name in the query with its state, read the awardee on those rows, and filter by that.
 - **A UEI misses awards that carry none,** mostly old ones: one university has 9,498 awards by name and 8,005 by UEI. Use the name for history.
 - **A partner is not an awardee.** Check the performance site filter for work done at an institution while another holds the award (39 awards are carried out at Oak Ridge National Laboratory, 25 of them held by others), and the query for a partner named only in the abstract. A fellow holds their own award, so look for an institution's fellows by performance site and award type, for those who started in 2012 or later.
 - **For awards before about 1990 a topic search sees little more than titles.** Try broader title words, an investigator, or an institution, and say that only titles were searched.
 - **A word matches only as written.** With start dates from 2018 through 2020, `permafrost microbe` finds nothing, `permafrost microbial` 15 awards, and `permafrost microb*` 21. End a word with `*` before you call a topic unfunded. An accented word also finds its plain spelling, but not the reverse: a search for El Nino finds 845 of the 1,061 awards that El Niño finds, so send the accented form.
-- **A missing passage in a cut report proves nothing.** `project_outcomes_cut_by_nsf: true` means NSF no longer has the end of the report.
+- **A missing passage in a cut report proves nothing.** `project_outcomes_cut_by_nsf: true` means NSF no longer has the rest of the report, or cut it before any text.
 - Word the answer as "NSF lists no award matching this". A proposal that was declined looks exactly the same.
 
 ### Before saying "this person"
