@@ -129,7 +129,8 @@ describe('contact details', () => {
     const { output, text } = await describeCanvas(canvas_id);
     expectNoMarker(JSON.stringify(output) + text);
     const columns = output.tables.flatMap((table) => table.columns.map(({ name }) => name));
-    expect(columns).toHaveLength(30);
+    expect(columns).toHaveLength(32);
+    expect(columns).toEqual(expect.arrayContaining(['program_officer', 'performance_site']));
     expect(columns.filter((name) => /city|address|zip|mail|phone|abstract/.test(name))).toEqual([]);
   });
 
@@ -147,18 +148,32 @@ describe('contact details', () => {
 });
 
 describe('a fellow', () => {
-  it('has no city and no district in SQL, at home or at a host', async () => {
+  it('has no city and no district in SQL, at home or at a host, and shows only a host performance_site', async () => {
     const { awards_table: awards, canvas_id } = await stage();
     const rows = await rowsOf(
       canvas_id,
-      `SELECT id, performance_district AS district, performance_state AS state, awardee_country AS country FROM ${awards} WHERE awardee_kind = 'person' ORDER BY id`,
+      `SELECT id, performance_site AS site, performance_district AS district, performance_state AS state, awardee_country AS country, program_officer AS officer FROM ${awards} WHERE awardee_kind = 'person' ORDER BY id`,
     );
     expect(rows).toEqual([
-      { country: 'United States', district: null, id: '2400002', state: null },
-      { country: 'United States', district: null, id: '2400003', state: 'VT' },
+      {
+        country: 'United States',
+        district: null,
+        id: '2400002',
+        officer: 'Morgan Tellier',
+        site: null,
+        state: null,
+      },
+      {
+        country: 'United States',
+        district: null,
+        id: '2400003',
+        officer: 'Morgan Tellier',
+        site: 'Riverbend Institute',
+        state: 'VT',
+      },
     ]);
     const dump = JSON.stringify(await rowsOf(canvas_id, `SELECT * FROM ${awards}`));
-    expect(dump).not.toMatch(/VT00|Sweden/);
+    expect(dump).not.toMatch(/VT00|Sweden|Vantongeren, Marisol/);
   });
 
   it('is not in the tables of a district at all, by number, name, or money', async () => {

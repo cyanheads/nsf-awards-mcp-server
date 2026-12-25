@@ -269,8 +269,49 @@ describe('a full record', () => {
     );
     const record = toDetail(row, []);
     expect(record.publications).toBeUndefined();
+    expect(record.publications_next_offset).toBeUndefined();
     expect(record.project_outcomes).toBeUndefined();
     expect(record).toMatchObject({ has_project_outcomes: true, publication_count: 1 });
+  });
+
+  it('slices publications in order and sets publications_next_offset only when more remain', () => {
+    const jrnl = Array.from({ length: 120 }, (_, i) =>
+      rawPublication({ artTitl: `Paper ${i + 1}`, parPblcId: String(10_500_001 + i) }),
+    );
+    const { row } = read(rawAward({ jrnl }));
+
+    const all = toDetail(row, ['publications']);
+    expect(all.publications).toHaveLength(120);
+    expect(all.publications_next_offset).toBeUndefined();
+
+    const first = toDetail(row, ['publications'], { limit: 100, offset: 0 });
+    expect(first.publication_count).toBe(120);
+    expect(first.publications).toHaveLength(100);
+    expect(first.publications?.[0]?.title).toBe('Paper 1');
+    expect(first.publications?.[99]?.title).toBe('Paper 100');
+    expect(first.publications_next_offset).toBe(100);
+    expect(AwardDetailSchema.safeParse(first).success).toBe(true);
+
+    const exact = toDetail(row, ['publications'], { limit: 120, offset: 0 });
+    expect(exact.publications).toHaveLength(120);
+    expect(exact.publications_next_offset).toBeUndefined();
+
+    const last = toDetail(row, ['publications'], { limit: 100, offset: 100 });
+    expect(last.publications).toHaveLength(20);
+    expect(last.publications?.[0]?.title).toBe('Paper 101');
+    expect(last.publications?.[19]?.title).toBe('Paper 120');
+    expect(last.publications_next_offset).toBeUndefined();
+
+    for (const offset of [120, 500]) {
+      const past = toDetail(row, ['publications'], { limit: 100, offset });
+      expect(past.publication_count).toBe(120);
+      expect(past.publications).toEqual([]);
+      expect(past.publications_next_offset).toBeUndefined();
+    }
+
+    const excluded = toDetail(row, [], { limit: 10, offset: 0 });
+    expect(excluded.publications).toBeUndefined();
+    expect(excluded.publications_next_offset).toBeUndefined();
   });
 
   it('reads an outcomes report that holds only Word markup as absent', () => {
@@ -413,6 +454,37 @@ describe('an outcomes report that NSF cut', () => {
       expect(detail(rawAward({ projectOutComesReport: html }))[FIELD]).toBe(true);
   });
 
+  it('marks a 500,000-character HTML report without a footer as cut off, with or without leading text', () => {
+    // Shape of live award 1913665: text followed by an unclosed base64 <img> hitting 500,000 chars.
+    const partialHead =
+      '<div class="porColContainerWBG">\n<div class="porContentCol"><p>Reefs recover after bleaching.</p><img src="data:image/png;base64,';
+    const partial500k = `${partialHead}${'A'.repeat(500_000 - partialHead.length)}`;
+    const partialRecord = detail(rawAward({ projectOutComesReport: partial500k }));
+    expect(partialRecord).toMatchObject({
+      [FIELD]: true,
+      has_project_outcomes: true,
+      project_outcomes: 'Reefs recover after bleaching.',
+    });
+
+    // Shape of live award 2231168: unclosed base64 <img> at byte 91 filling all 500,000 chars.
+    const emptyHead =
+      '<div class="porColContainerWBG">\n<div class="porContentCol"><p style="text-align: center;"><img src="data:image/png;base64,';
+    const empty500k = `${emptyHead}${'A'.repeat(500_000 - emptyHead.length)}`;
+    const emptyRecord = detail(rawAward({ projectOutComesReport: empty500k }));
+    expect(emptyRecord).toMatchObject({ [FIELD]: true, has_project_outcomes: false });
+    expect(emptyRecord.project_outcomes).toBeUndefined();
+  });
+
+  it('does not mark a 499,999-character report without ellipsis or a 500,000-character report with a footer', () => {
+    const shortOfCap = `<p>Reefs recover.</p>${' '.repeat(499_999 - 21)}`;
+    expect(shortOfCap).toHaveLength(499_999);
+    expect(detail(rawAward({ projectOutComesReport: shortOfCap }))[FIELD]).toBeUndefined();
+
+    const wholeAtCap = rawReport(`<p>Reefs recover.</p>${' '.repeat(500_000)}`);
+    expect(wholeAtCap.length).toBeGreaterThanOrEqual(500_000);
+    expect(detail(rawAward({ projectOutComesReport: wholeAtCap }))[FIELD]).toBeUndefined();
+  });
+
   it('is not spoken of unless the report was asked for', () => {
     const { row } = read(rawAward({ projectOutComesReport: cutReport(rawReport(reefs(6_000))) }));
     for (const record of [toDetail(row, ['publications']), toSummary(row)])
@@ -477,19 +549,161 @@ describe('money', () => {
     });
   });
 
-  it('uses the lines when they exceed the raw figure by $1 at most', () => {
+  it('uses the lines when they exceed the raw figure within whole-dollar and float32 tolerance', () => {
     expect(money(['FY 2024 = $500,001.00'])).toMatchObject({
       obligated: 500_001,
       years: [[2024, 500_001]],
     });
+    // At $500,000 with 1 line, tolerance is $1 + 2^-24 * $1,000,001.05 ≈ $1.0596.
+    expect(money(['FY 2024 = $500,001.05'])).toMatchObject({
+      obligated: 500_001.05,
+      years: [[2024, 500_001.05]],
+    });
   });
 
-  it('uses the raw figure, and splits nothing, when the lines add to more', () => {
-    expect(money(['FY 2024 = $500,001.01'])).toEqual({
+  it('uses the raw figure, and splits nothing, when the lines exceed the tolerance', () => {
+    // At $500,000 with 1 line, $1.06 exceeds the ~$1.0596 tolerance.
+    expect(money(['FY 2024 = $500,001.06'])).toEqual({
       obligated: 500_000,
       reported: 500_000,
       years: [],
     });
+    // True mismatch (+$13,708, as on live award 2334508) remains unsplit.
+    expect(money(['FY 2024 = $113,708.00'], '100000')).toEqual({
+      obligated: 100_000,
+      reported: 100_000,
+      years: [],
+    });
+  });
+
+  it.each<[string, string[], string, number, number]>([
+    [
+      '1647375 (+$4 on $497M, 11 lines)',
+      [
+        'FY 2016 = $12,385,000.00',
+        'FY 2017 = $44,941,328.00',
+        'FY 2018 = $38,550,000.00',
+        'FY 2019 = $45,210,000.00',
+        'FY 2020 = $41,268,500.00',
+        'FY 2021 = $48,680,000.00',
+        'FY 2022 = $50,627,000.00',
+        'FY 2023 = $53,113,656.00',
+        'FY 2024 = $59,035,864.00',
+        'FY 2025 = $54,760,000.00',
+        'FY 2026 = $48,430,000.00',
+      ],
+      '497001344',
+      497_001_348,
+      11,
+    ],
+    [
+      '1647378 (+$6 on $434M, 11 lines)',
+      [
+        'FY 2016 = $426,592.00',
+        'FY 2017 = $31,672,862.00',
+        'FY 2018 = $39,960,000.00',
+        'FY 2019 = $41,152,500.00',
+        'FY 2020 = $34,481,792.00',
+        'FY 2021 = $36,020,000.00',
+        'FY 2022 = $36,149,936.00',
+        'FY 2023 = $54,698,032.00',
+        'FY 2024 = $50,167,560.00',
+        'FY 2025 = $54,087,272.00',
+        'FY 2026 = $55,302,884.00',
+      ],
+      '434119424',
+      434_119_430,
+      11,
+    ],
+    [
+      '2334267 (+$3 on $39.86M, 4 lines)',
+      [
+        'FY 2023 = $3,000,000.00',
+        'FY 2024 = $8,661,255.00',
+        'FY 2025 = $7,000,000.00',
+        'FY 2026 = $21,202,812.00',
+      ],
+      '39864064',
+      39_864_067,
+      4,
+    ],
+    [
+      '2323116 (+$16 on $376M, 3 lines)',
+      ['FY 2024 = $51,000,000.00', 'FY 2025 = $124,000,016.00', 'FY 2026 = $201,000,000.00'],
+      '376000000',
+      376_000_016,
+      3,
+    ],
+  ])(
+    'keeps yearly splits on large float32-rounded awards: %s',
+    (_case, lines, total, expectedObligated, expectedCount) => {
+      const result = money(lines, total);
+      expect(result.obligated).toBe(expectedObligated);
+      expect(result.reported).toBe(Number(total));
+      expect(result.years).toHaveLength(expectedCount);
+    },
+  );
+
+  it('scales whole-dollar tolerance by line count and counts negative lines by absolute value', () => {
+    // 4 lines at $1M total: tolerance is $4 + 2^-24 * $2M ≈ $4.12.
+    const fourLines = (extra: string) => [
+      'FY 2022 = $250,000.00',
+      'FY 2023 = $250,000.00',
+      'FY 2024 = $250,000.00',
+      `FY 2025 = $${extra}`,
+    ];
+    expect(money(fourLines('250,004.00'), '1000000')).toMatchObject({
+      obligated: 1_000_004,
+      years: [
+        [2022, 250_000],
+        [2023, 250_000],
+        [2024, 250_000],
+        [2025, 250_004],
+      ],
+    });
+    expect(money(fourLines('250,005.00'), '1000000')).toEqual({
+      obligated: 1_000_000,
+      reported: 1_000_000,
+      years: [],
+    });
+
+    // Large positive + large negative de-obligation: tolerance uses |line|, so ~$7.96 rather than ~$2.06.
+    expect(
+      money(['FY 2024 = $50,000,000.00', 'FY 2025 = -$49,499,995.00'], '500000'),
+    ).toMatchObject({
+      obligated: 500_005,
+      years: [
+        [2024, 50_000_000],
+        [2025, -49_499_995],
+      ],
+    });
+    expect(money(['FY 2024 = $50,000,000.00', 'FY 2025 = -$49,499,991.00'], '500000')).toEqual({
+      obligated: 500_000,
+      reported: 500_000,
+      years: [],
+    });
+  });
+
+  it('uses the same tolerance when dropping a pre-1950 misdated line on a large float32 award', () => {
+    const valid = [
+      'FY 2024 = $51,000,000.00',
+      'FY 2025 = $124,000,016.00',
+      'FY 2026 = $201,000,000.00',
+    ];
+    const withMisdated = ['FY 550 = $1,250,000.00', ...valid];
+    expect(money(withMisdated, '376000000')).toMatchObject({
+      obligated: 376_000_016,
+      reported: 376_000_000,
+      years: [
+        [2024, 51_000_000],
+        [2025, 124_000_016],
+        [2026, 201_000_000],
+      ],
+    });
+    // Still rejects when the remaining lines do not match the total within tolerance.
+    expect(
+      read(rawAward({ fundsObligated: withMisdated, fundsObligatedAmt: '377250000' })).row.money,
+    ).toBeUndefined();
   });
 
   it.each(['FY 2025 = -$50,000.00', 'FY 2025 = $-50,000.00'])('subtracts %s', (line) => {
@@ -1273,9 +1487,51 @@ describe('a summary', () => {
     expect(record.abstract_snippet).toBe(
       'This project measures how coral reefs recover after bleaching.',
     );
-    for (const field of ['abstract', 'estimated_total', 'publications', 'performance_site'])
+    expect(record.program_officer).toBe('Morgan Tellier');
+    expect(record.performance_site).toBe('Northfield State University');
+    for (const field of ['abstract', 'estimated_total', 'publications'])
       expect(record).not.toHaveProperty(field);
     expect(record.awardee).not.toHaveProperty('parent_uei');
+  });
+
+  it('omits program_officer and performance_site when absent or withheld for a fellow', () => {
+    const sparse = summary({
+      activeAwd: 'true',
+      awardeeAddress: '100 COLLEGE WAY',
+      id: '2400099',
+      perfCity: 'NORTHFIELD',
+      perfStateCode: 'WA',
+    });
+    expect(sparse.program_officer).toBeUndefined();
+    expect(sparse.performance_site).toBeUndefined();
+
+    // Fellow at home (including padded name as in live capture 1907294) omits performance_site.
+    const homeFellow = summary(rawFellow());
+    expect(homeFellow.program_officer).toBe('Morgan Tellier');
+    expect(homeFellow.performance_site).toBeUndefined();
+
+    const paddedFellow = summary(
+      rawFellow({
+        awardeeName: 'Marisol Vantongeren',
+        perfLocation: 'Vantongeren                  Marisol',
+      }),
+    );
+    expect(paddedFellow.performance_site).toBeUndefined();
+
+    const placeholderFellow = summary(rawFellow({ perfLocation: 'Fellowships' }));
+    expect(placeholderFellow.performance_site).toBeUndefined();
+
+    // Fellow at a host institution exposes only the host name as a string in summary.
+    const hostFellow = summary(
+      rawFellow({
+        perfCity: 'RIVERBEND',
+        perfDistrictCode: 'MA05',
+        perfLocation: 'Riverbend Institute',
+        perfStateCode: 'MA',
+      }),
+    );
+    expect(hostFellow.performance_site).toBe('Riverbend Institute');
+    expect(AwardSummarySchema.safeParse(hostFellow).success).toBe(true);
   });
 
   it('has contact details masked in the title', () => {

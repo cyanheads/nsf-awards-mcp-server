@@ -14,7 +14,9 @@ import type {
 import { describeProgram } from '@/services/nsf/programs.js';
 
 /** Heading and five lines: number and money, people, awardee, program, dates and counts. */
-function renderCommon(award: Omit<AwardSummary, 'abstract_snippet'>): string[] {
+function renderCommon(
+  award: Omit<AwardSummary, 'abstract_snippet' | 'performance_site'>,
+): string[] {
   const { awardee } = award;
   const about = [awardee.kind, awardee.city, awardee.state, awardee.country];
   return [
@@ -38,6 +40,7 @@ function renderCommon(award: Omit<AwardSummary, 'abstract_snippet'>): string[] {
     joinFields([
       field('Managing program', award.managing_program_code),
       field('Programs', award.program_names),
+      field('Program officer', award.program_officer),
       field('Directorate', award.directorate),
       field('Division', [award.division, award.division_code].filter(Boolean).join(' ')),
       field('ALN', award.alns.join(', ')),
@@ -54,7 +57,9 @@ function renderCommon(award: Omit<AwardSummary, 'abstract_snippet'>): string[] {
 
 /** An award in a list of search results. */
 export function renderSummary(award: AwardSummary): string {
-  const lines = asLines(renderCommon(award));
+  const lines = asLines(
+    [...renderCommon(award), field('Performance site', award.performance_site)].filter(Boolean),
+  );
   return award.abstract_snippet
     ? `${lines}\n\n${escapeMarkdownInline(award.abstract_snippet)}`
     : lines;
@@ -74,7 +79,6 @@ export function renderDetail(award: AwardDetail): string {
       field('Congressional district', site?.congressional_district),
     ]),
     joinFields([
-      field('Program officer', award.program_officer),
       field('Program elements', award.program_element_codes.join(', ')),
       field('Reference codes', award.program_reference_codes.join(', ')),
       field('Reference names', award.program_reference_names),
@@ -97,11 +101,19 @@ export function renderDetail(award: AwardDetail): string {
   const sections = [asLines(lines)];
   if (award.abstract)
     sections.push('**Abstract**', markdown().codeBlock(award.abstract, 'text').build().trim());
-  if (award.publications)
+  if (award.publications) {
+    const count =
+      award.publications.length < award.publication_count
+        ? `${award.publications.length} of ${award.publication_count}`
+        : String(award.publications.length);
     sections.push(
-      `**Publications: ${award.publications.length}**`,
+      joinFields([
+        `**Publications: ${count}**`,
+        field('Next publications offset', award.publications_next_offset?.toString()),
+      ]),
       award.publications.map(renderPublication).join('\n'),
     );
+  }
   if (award.project_outcomes_cut_by_nsf)
     sections.push('**Project outcomes report (cut off by NSF)**');
   else if (award.project_outcomes) sections.push('**Project outcomes report**');
@@ -145,9 +157,19 @@ export function unreadableMoneyNotice(rows: AwardRow[]): string | undefined {
  * or that there is none. A report cut down to nothing is not a missing one.
  */
 export function outcomesNotice(awards: AwardDetail[]): string | undefined {
-  const cut = awards.filter((award) => award.project_outcomes_cut_by_nsf).map(({ id }) => id);
-  if (cut.length > 0)
-    return `NSF cut off the outcomes report of ${cut.join(', ')}; its API does not have the rest.`;
+  const partialCut = awards
+    .filter((award) => award.project_outcomes_cut_by_nsf && award.project_outcomes)
+    .map(({ id }) => id);
+  const emptyCut = awards
+    .filter((award) => award.project_outcomes_cut_by_nsf && !award.project_outcomes)
+    .map(({ id }) => id);
+  const parts = [
+    partialCut.length > 0 &&
+      `NSF cut off the outcomes report of ${partialCut.join(', ')}; its API does not have the rest.`,
+    emptyCut.length > 0 &&
+      `NSF has an outcomes report for ${emptyCut.join(', ')}, but cut it before any text; its API returns none of it.`,
+  ].filter(Boolean);
+  if (parts.length > 0) return parts.join(' ');
   if (awards.every((award) => !award.has_project_outcomes))
     return 'None of these awards has an outcomes report yet.';
   return;

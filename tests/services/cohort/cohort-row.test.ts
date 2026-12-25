@@ -25,7 +25,9 @@ describe('an award to an organization', () => {
         ],
       },
       country: 'United States',
+      performanceSite: 'Northfield State University',
       programNames: 'BIOLOGICAL OCEANOGRAPHY',
+      programOfficer: 'Morgan Tellier',
       state: 'WA',
       terminated: false,
     });
@@ -56,6 +58,8 @@ describe('an award to an organization', () => {
       row.division.name,
       row.managingProgram,
       row.money?.obligatedCents,
+      row.performanceSite,
+      row.programOfficer,
       row.state,
       row.country,
     ])
@@ -124,9 +128,30 @@ describe('an award to a person', () => {
     expect(row).toMatchObject({
       awardee: { kind: 'person' },
       country: 'United States',
+      performanceSite: undefined,
+      programOfficer: 'Morgan Tellier',
       state: 'VT',
     });
     expect(JSON.stringify(row)).not.toMatch(/HOLLOW|VT00|Sweden/i);
+  });
+
+  it('keeps the host institution name as performanceSite for a fellow at a host', () => {
+    const row = cohortRow(
+      rawFellow({
+        perfCity: 'CAMBRIDGE',
+        perfDistrictCode: 'MA05',
+        perfLocation: 'Riverbend Institute',
+        perfStateCode: 'MA',
+      }),
+    );
+    expect(row).toMatchObject({
+      awardee: { kind: 'person' },
+      performanceDistrict: undefined,
+      performanceSite: 'Riverbend Institute',
+      performanceState: 'MA',
+      programOfficer: 'Morgan Tellier',
+    });
+    expect(JSON.stringify(row)).not.toMatch(/CAMBRIDGE|MA05/i);
   });
 
   it('is not what a fellowship to an organization with a UEI is', () => {

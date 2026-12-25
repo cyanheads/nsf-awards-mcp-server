@@ -15,6 +15,7 @@ import {
 } from '@/mcp-server/tools/render-award.js';
 import { readAwardRow, toDetail, toSummary } from '@/services/nsf/award-mapper.js';
 import { cutReport, type RawAward, rawAward, rawFellow, rawReport } from '../helpers/award-rows.js';
+import { rawPublication } from '../helpers/publication-rows.js';
 import { leavesOf, unescapeMarkdown } from '../helpers/tool-results.js';
 
 function read(raw: RawAward) {
@@ -42,22 +43,42 @@ describe('renderSummary', () => {
     expect(text).toMatch(/Outcomes report:\W+yes/);
   });
 
-  it('is a linked heading, five lines, and the snippet', () => {
+  it('is a linked heading, six lines when performance_site is present, and the snippet', () => {
     const [heading, ...rest] = renderSummary(toSummary(read(rawAward()))).split('\n');
     expect(heading).toBe(
       '### [Coral reef recovery after bleaching](<https://www.nsf.gov/awardsearch/show-award/?AWD_ID=2400001>)',
     );
-    expect(rest).toHaveLength(7);
-    expect(rest.slice(0, 4).every((line) => line.endsWith('\\'))).toBe(true);
-    expect(rest.slice(5)).toEqual([
+    expect(rest).toHaveLength(8);
+    expect(rest.slice(0, 5).every((line) => line.endsWith('\\'))).toBe(true);
+    expect(rest[5]).toBe('**Performance site:** Northfield State University');
+    expect(rest.slice(6)).toEqual([
       '',
       'This project measures how coral reefs recover after bleaching.',
     ]);
   });
 
-  it('shows a fellow without a city', () => {
-    expect(renderSummary(toSummary(read(rawFellow())))).toContain(
-      'Marisol Vantongeren (person, VT, United States)',
+  it('shows program officer and omits performance site for a fellow at home, and shows host site for a fellow at a host', () => {
+    const home = renderSummary(toSummary(read(rawFellow())));
+    expect(home).toContain('Marisol Vantongeren (person, VT, United States)');
+    expect(home).toContain('**Program officer:** Morgan Tellier');
+    expect(home).not.toContain('Performance site');
+    // Without performance_site, five metadata lines precede the blank line and snippet.
+    const [, ...homeRest] = home.split('\n');
+    expect(homeRest).toHaveLength(7);
+
+    const host = renderSummary(
+      toSummary(read(rawFellow({ perfLocation: 'Riverbend *Host* Institute' }))),
+    );
+    expect(host).toContain('**Performance site:** Riverbend \\*Host\\* Institute');
+  });
+
+  it('renders program officer and performance site once each in renderDetail', () => {
+    const text = renderDetail(toDetail(read(rawAward()), []));
+    expect(text.match(/\*\*Program officer:\*\*/g)).toHaveLength(1);
+    expect(text.match(/\*\*Performance site:\*\*/g)).toHaveLength(1);
+    expect(text).toContain('**Program officer:** Morgan Tellier');
+    expect(text).toContain(
+      '**Performance site:** Northfield State University, NORTHFIELD, WA, United States',
     );
   });
 
@@ -138,17 +159,73 @@ describe('an outcomes report', () => {
     expect(renderDetail(award('none'))).not.toContain('Project outcomes report');
   });
 
+  const EMPTY_CUT = (ids: string) =>
+    `NSF has an outcomes report for ${ids}, but cut it before any text; its API returns none of it.`;
+  const PARTIAL_CUT = (ids: string) =>
+    `NSF cut off the outcomes report of ${ids}; its API does not have the rest.`;
+
   it('is spoken of when NSF cut it or when no award has one', () => {
-    const cut = (ids: string) =>
-      `NSF cut off the outcomes report of ${ids}; its API does not have the rest.`;
     expect(outcomesNotice([award('cut'), award('emptied', '2400002')])).toBe(
-      cut('2400001, 2400002'),
+      `${PARTIAL_CUT('2400001')} ${EMPTY_CUT('2400002')}`,
     );
-    expect(outcomesNotice([award('none'), award('emptied', '2400002')])).toBe(cut('2400002'));
+    expect(outcomesNotice([award('none'), award('emptied', '2400002')])).toBe(EMPTY_CUT('2400002'));
+    expect(outcomesNotice([award('cut'), award('cut', '2400002')])).toBe(
+      PARTIAL_CUT('2400001, 2400002'),
+    );
+    expect(outcomesNotice([award('emptied'), award('emptied', '2400002')])).toBe(
+      EMPTY_CUT('2400001, 2400002'),
+    );
     expect(outcomesNotice([award('none'), award('none', '2400002')])).toBe(
       'None of these awards has an outcomes report yet.',
     );
     expect(outcomesNotice([award('none'), award('whole', '2400002')])).toBeUndefined();
+  });
+});
+
+describe('renderDetail publications paging', () => {
+  const pubs = (count: number) =>
+    Array.from({ length: count }, (_, i) =>
+      rawPublication({ artTitl: `Paper ${i + 1}`, parPblcId: String(10_500_001 + i) }),
+    );
+
+  it('shows full count without next offset when all citations fit', () => {
+    const record = toDetail(read(rawAward({ jrnl: pubs(2) })), ['publications'], {
+      limit: 100,
+      offset: 0,
+    });
+    const text = renderDetail(record);
+    expect(text).toContain('**Publications: 2**');
+    expect(text).not.toContain('Next publications offset');
+  });
+
+  it('shows slice count and unformatted publications_next_offset when more citations remain', () => {
+    const record = toDetail(read(rawAward({ jrnl: pubs(1_050) })), ['publications'], {
+      limit: 100,
+      offset: 900,
+    });
+    expect(record.publications_next_offset).toBe(1_000);
+    const text = renderDetail(record);
+    expect(text).toContain('**Publications: 100 of 1050** · **Next publications offset:** 1000');
+    const plain = unescapeMarkdown(text);
+    expect(plain).toContain(String(record.publications_next_offset));
+  });
+
+  it('shows slice count without next offset on the last page or past the end', () => {
+    const last = toDetail(read(rawAward({ jrnl: pubs(25) })), ['publications'], {
+      limit: 10,
+      offset: 20,
+    });
+    expect(renderDetail(last)).toContain('**Publications: 5 of 25**');
+    expect(renderDetail(last)).not.toContain('Next publications offset');
+
+    const past = toDetail(read(rawAward({ jrnl: pubs(25) })), ['publications'], {
+      limit: 10,
+      offset: 30,
+    });
+    const pastText = renderDetail(past);
+    expect(pastText).toContain('**Publications: 0 of 25**');
+    expect(pastText).not.toContain('Next publications offset');
+    expect(pastText).not.toContain('\n- ');
   });
 });
 

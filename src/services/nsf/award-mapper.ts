@@ -16,6 +16,8 @@ import { FELLOWSHIP, postalState } from './reference-data.js';
 const SNIPPET_LENGTH = 300;
 /** NSF kept this many characters of an outcomes report until mid-2016, and put `...` after them. */
 const CUT_REPORT_LENGTH = 4_000;
+/** NSF caps an outcomes report at this many characters of HTML, cutting mid-tag without `...`. */
+const MAX_REPORT_LENGTH = 500_000;
 /** NSF's own line after the text of every whole report. */
 const REPORT_FOOTER = /Last Modified: \d\d\/\d\d\/\d{4}/;
 /** `awdSpAttnCode` of an award NSF ended early. */
@@ -29,8 +31,10 @@ const ORGANIZATION_WORD =
   /\b(?:associates|college|company|consultants|corp|corporation|foundation|inc|incorporated|institute|laboratories|laboratory|llc|ltd|society|university)\b/i;
 /** What NSF adds to the name of an investigator who left the award. */
 const FORMER = /\s*\(Former\)$/i;
-/** Raw figures round to whole dollars, so fiscal-year lines may exceed them by this much. */
+/** Raw figures round to whole dollars, so each fiscal-year line adds this much rounding slack. */
 const ROUNDING_CENTS = 100;
+/** IEEE 754 binary32 half-ULP relative precision (2^-24), matching NSF's float32 `fundsObligatedAmt`. */
+const FLOAT32_HALF_ULP = 2 ** -24;
 /** Of the first year NSF had money. */
 const FIRST_FISCAL_YEAR = 1950;
 
@@ -291,10 +295,11 @@ function readMoney(lines: unknown, total: unknown): AwardMoney | string {
   if (total?.trim() && reportedCents === undefined) return 'fundsObligatedAmt';
 
   const allocated = years.reduce((sum, { cents }) => sum + cents, 0);
+  const tolerance = reportedCents === undefined ? 0 : moneyToleranceCents(reportedCents, years);
   // Such a line, `FY 550` on one award, is a slip only when the others make up the whole total.
   if (
     isMisdated &&
-    (reportedCents === undefined || Math.abs(allocated - reportedCents) > ROUNDING_CENTS)
+    (reportedCents === undefined || Math.abs(allocated - reportedCents) > tolerance)
   )
     return 'fundsObligated';
 
@@ -303,9 +308,20 @@ function readMoney(lines: unknown, total: unknown): AwardMoney | string {
       ? { years }
       : { obligatedCents: reportedCents, reportedCents, years };
   if (reportedCents === undefined) return { obligatedCents: allocated, years };
-  return allocated <= reportedCents + ROUNDING_CENTS
+  return allocated <= reportedCents + tolerance
     ? { obligatedCents: allocated, reportedCents, years }
     : { obligatedCents: reportedCents, reportedCents, years: [] };
+}
+
+/**
+ * Maximum rounding gap in cents between NSF's total and its fiscal-year lines: $1 per line for
+ * whole-dollar rounding plus 32-bit float rounding on the total and each line's magnitude.
+ */
+function moneyToleranceCents(reportedCents: number, years: AwardMoney['years']): number {
+  const sumAbsLineCents = years.reduce((sum, { cents }) => sum + Math.abs(cents), 0);
+  return (
+    years.length * ROUNDING_CENTS + FLOAT32_HALF_ULP * (Math.abs(reportedCents) + sumAbsLineCents)
+  );
 }
 
 /** `477,767.00`, with or without `$` and a minus sign, in cents. */
@@ -357,6 +373,7 @@ const summaryShape = {
     .describe(
       'Names of the funding programs, as NSF joins them. A name can hold a comma, so they may not line up with codes.',
     ),
+  program_officer: z.string().optional().describe('NSF program officer.'),
   directorate: z.string().optional().describe('Directorate abbreviation.'),
   division: z.string().optional().describe('Division abbreviation.'),
   division_code: z.string().optional().describe('Division code, for division.'),
@@ -385,6 +402,12 @@ const summaryShape = {
 export const AwardSummarySchema = z
   .object({
     ...summaryShape,
+    performance_site: z
+      .string()
+      .optional()
+      .describe(
+        'Institution or place where the work is done. For a person, only a host institution.',
+      ),
     abstract_snippet: z
       .string()
       .optional()
@@ -432,7 +455,6 @@ export const AwardDetailSchema = z.object({
     })
     .describe('Who received the award.'),
   abstract: z.string().optional().describe('Abstract. Rare before about 1990.'),
-  program_officer: z.string().optional().describe('NSF program officer.'),
   performance_site: z
     .object({
       name: z.string().optional().describe('Institution or place.'),
@@ -483,7 +505,15 @@ export const AwardDetailSchema = z.object({
   publications: z
     .array(PublicationSchema.describe('One publication.'))
     .optional()
-    .describe('Publications the grantee reported. Present when included.'),
+    .describe(
+      'Publications the grantee reported, sliced by publications_offset and publications_limit. Present when included.',
+    ),
+  publications_next_offset: z
+    .number()
+    .optional()
+    .describe(
+      'Offset of the next page of publications for this award. Absent when no more citations remain or publications were not included.',
+    ),
   project_outcomes: z
     .string()
     .optional()
@@ -492,7 +522,7 @@ export const AwardDetailSchema = z.object({
     .literal(true)
     .optional()
     .describe(
-      "True when NSF cut the end off the report, as it did with many long ones before mid-2016. NSF's API does not have the rest. Absent otherwise.",
+      "True when NSF cut the end off the report, either at its 4,000-character limit before mid-2016 or at its 500,000-character HTML cap. NSF's API does not have the rest. Absent otherwise.",
     ),
 });
 
@@ -506,17 +536,30 @@ type AwardSection = (typeof AWARD_SECTIONS)[number];
 
 /** An award as search lists it. */
 export function toSummary(row: AwardRow): AwardSummary {
-  return { ...toCommon(row), abstract_snippet: snippetOf(row.abstractText) };
+  return {
+    ...toCommon(row),
+    performance_site: performanceSiteOf(row)?.name,
+    abstract_snippet: snippetOf(row.abstractText),
+  };
+}
+
+/** A slice of an award's publication list. */
+export interface PublicationsPage {
+  limit: number;
+  offset: number;
 }
 
 /** A full record, with the long sections only when asked for. */
-export function toDetail(row: AwardRow, sections: readonly AwardSection[]): AwardDetail {
+export function toDetail(
+  row: AwardRow,
+  sections: readonly AwardSection[],
+  publications?: PublicationsPage,
+): AwardDetail {
   const common = toCommon(row);
   return {
     ...common,
     awardee: { ...common.awardee, parent_uei: row.parentUeiNumber },
     abstract: row.abstractText && maskContacts(row.abstractText),
-    program_officer: row.poName,
     performance_site: performanceSiteOf(row),
     program_element_codes: row.progEleCode,
     program_reference_codes: row.progRefCode,
@@ -529,7 +572,7 @@ export function toDetail(row: AwardRow, sections: readonly AwardSection[]): Awar
     estimated_total: toDollars(row.estimatedTotalAmt || undefined),
     nsf_status_note: row.awdSpAttnDesc,
     latest_amendment_date: row.latestAmendmentDate,
-    publications: sections.includes('publications') ? row.jrnl.map(toPublication) : undefined,
+    ...(sections.includes('publications') && publicationsOf(row.jrnl, publications)),
     ...(sections.includes('project_outcomes') && outcomesOf(row)),
   };
 }
@@ -570,11 +613,14 @@ export interface CohortRow {
   money: AwardMoney | undefined;
   /** Never a person's. */
   performanceDistrict: string | undefined;
+  /** For a person, only the name of a host institution. */
+  performanceSite: string | undefined;
   /** For a person, only the state of a host institution. */
   performanceState: string | undefined;
   pi: string | undefined;
   /** Names of the programs in `elementCodes`, as NSF joins them: with commas, which a name can hold. */
   programNames: string | undefined;
+  programOfficer: string | undefined;
   /** Comma-joined codes of the NSF-wide initiatives on the award. */
   referenceCodes: string;
   startDate: string | undefined;
@@ -618,9 +664,11 @@ export function toCohortRow(row: AwardRow): CohortRow {
     },
     managingProgram: row.managingPec,
     programNames: row.fundProgramName,
+    programOfficer: row.poName,
     elementCodes: row.progEleCode.join(','),
     referenceCodes: row.progRefCode.join(','),
     state: row.awardeeStateCode,
+    performanceSite: site?.name,
     performanceState: site?.state,
     performanceDistrict: site?.congressional_district,
     money: row.money,
@@ -668,7 +716,7 @@ function investigatorsOf(
   };
 }
 
-function toCommon(row: AwardRow): Omit<AwardSummary, 'abstract_snippet'> {
+function toCommon(row: AwardRow): Omit<AwardSummary, 'abstract_snippet' | 'performance_site'> {
   const holder = isPerson(row) ? 'person' : 'organization';
   return {
     id: row.id,
@@ -684,6 +732,7 @@ function toCommon(row: AwardRow): Omit<AwardSummary, 'abstract_snippet'> {
     },
     managing_program_code: row.managingPec,
     program_names: row.fundProgramName,
+    program_officer: row.poName,
     directorate: row.dirAbbr,
     division: row.divAbbr,
     division_code: row.orgCodeDiv,
@@ -743,6 +792,18 @@ function isOwn(site: string, row: AwardRow): boolean {
   );
 }
 
+function publicationsOf(
+  rows: AwardRow['jrnl'],
+  page?: PublicationsPage,
+): Pick<AwardDetail, 'publications' | 'publications_next_offset'> {
+  if (!page) return { publications: rows.map(toPublication) };
+  const { limit, offset } = page;
+  return {
+    publications: rows.slice(offset, offset + limit).map(toPublication),
+    ...(rows.length - offset > limit && { publications_next_offset: offset + limit }),
+  };
+}
+
 function toPublication(row: z.output<typeof publicationRow>): Publication {
   return {
     title: maskedLine(row.artTitl),
@@ -799,8 +860,10 @@ function outcomesOf({
 
 /** Whether NSF cut text off a report. A cut after the footer costs only photos. */
 function lostText(html: string): boolean {
+  if (REPORT_FOOTER.test(html)) return false;
   return (
-    html.length >= CUT_REPORT_LENGTH && html.trimEnd().endsWith('...') && !REPORT_FOOTER.test(html)
+    html.length >= MAX_REPORT_LENGTH ||
+    (html.length >= CUT_REPORT_LENGTH && html.trimEnd().endsWith('...'))
   );
 }
 

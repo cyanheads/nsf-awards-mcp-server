@@ -69,6 +69,45 @@ describe('limitInput', () => {
   });
 });
 
+describe('optionalLimitInput and optionalOffsetInput', () => {
+  it('leave omitted and blank inputs undefined with no schema default', async () => {
+    const { optionalLimitInput, optionalOffsetInput } = await loadModule();
+    const limit = optionalLimitInput('Citations to return.');
+    const offset = optionalOffsetInput('Citations to skip.');
+
+    for (const unset of [undefined, '', '   ']) {
+      expect(limit.parse(unset)).toBeUndefined();
+      expect(offset.parse(unset)).toBeUndefined();
+    }
+    expect(limit.parse(1)).toBe(1);
+    expect(limit.parse(1e20)).toBe(1e20);
+    expect(offset.parse(0)).toBe(0);
+    expect(offset.parse(100)).toBe(100);
+
+    for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '25', null])
+      expect(limit.safeParse(bad).success).toBe(false);
+    for (const bad of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '0', null])
+      expect(offset.safeParse(bad).success).toBe(false);
+
+    const schema = z.toJSONSchema(
+      z.object({ publications_limit: limit, publications_offset: offset }),
+      { io: 'input' },
+    );
+    expect(schema.required).toBeUndefined();
+    expect(schema.properties?.publications_limit).toEqual({
+      description: 'Citations to return.',
+      minimum: 1,
+      type: 'integer',
+    });
+    expect(schema.properties?.publications_offset).toEqual({
+      description: 'Citations to skip.',
+      maximum: Number.MAX_SAFE_INTEGER,
+      minimum: 0,
+      type: 'integer',
+    });
+  });
+});
+
 describe('clampLimit', () => {
   it.each([1, 249, 250])('serves %i under a cap of 250 without a notice', async (value) => {
     const { clampLimit } = await loadModule();

@@ -230,6 +230,25 @@ describe('contact details', () => {
     expect(everything).toContain('fundsObligated');
     expectNone(everything, markersOf(raw));
   });
+
+  it('never leaks across paged publication slices', async () => {
+    const raw = row(rawAward);
+    const markers = markersOf([CONTACT_FIELDS, CONTACTS_IN_TEXT, UNMAPPED_FIELDS]);
+    nsf.answerAll(AWARDS, () => Response.json(awardsBody([raw])));
+    const result = await settle(() =>
+      runToolContract(getAwardsTool, {
+        ids: ['2400001'],
+        include: ['publications'],
+        publications_limit: 1,
+        publications_offset: 1,
+      }),
+    );
+    if (!result.outcome.ok) throw result.outcome.error;
+    expect(result.outcome.value.isError).toBeFalsy();
+    const text = textOf(result.outcome.value);
+    expect(text).toContain('Tides (');
+    expectNone(JSON.stringify(result.outcome.value), markers);
+  });
 });
 
 describe('a broken answer', () => {

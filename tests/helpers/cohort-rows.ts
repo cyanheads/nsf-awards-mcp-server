@@ -86,7 +86,7 @@ const money = fc
   .record({
     /** How NSF's total differs from the sum of the lines, in whole dollars. */
     difference: fc.oneof(
-      fc.constantFrom(-2, -1, 0, 1, 2),
+      fc.constantFrom(-6, -2, -1, 0, 1, 2, 6),
       fc.integer({ max: 5_000_000, min: -5_000_000 }),
     ),
     isBlank: fc.boolean(),
@@ -103,7 +103,10 @@ const money = fc
       fundsObligatedAmt: reported === undefined ? '' : String(reported / 100),
     };
     if (lines.length === 0) return { cents: reported ?? 0, fields, splitCents: 0 };
-    return reported === undefined || split <= reported + 100
+    const absLines = lines.reduce((sum, { cents }) => sum + Math.abs(cents), 0);
+    const tolerance =
+      reported === undefined ? 0 : lines.length * 100 + 2 ** -24 * (Math.abs(reported) + absLines);
+    return reported === undefined || split <= reported + tolerance
       ? { cents: split, fields, splitCents: split }
       : { cents: reported, fields, splitCents: 0 };
   });

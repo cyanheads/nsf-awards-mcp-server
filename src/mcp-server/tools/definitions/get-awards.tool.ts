@@ -9,13 +9,16 @@ import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { loneAsList } from '@/services/nsf/award-filters.js';
 import {
   AWARD_SECTIONS,
+  type AwardDetail,
   AwardDetailSchema,
   type AwardRow,
+  type PublicationsPage,
   toDetail,
 } from '@/services/nsf/award-mapper.js';
 import { type AwardNumberReading, readAwardNumbers } from '@/services/nsf/award-numbers.js';
 import { getNsfServices } from '@/services/nsf/nsf-services.js';
 import { ORGANIZATION_ABBREVIATIONS } from '@/services/nsf/organizations.js';
+import { clampLimit, optionalLimitInput, optionalOffsetInput } from '../clamp-limit.js';
 import {
   outcomesNotice,
   renderDetail,
@@ -23,16 +26,24 @@ import {
   unreadableMoneyNotice,
 } from '../render-award.js';
 
+const NAME = 'nsf_get_awards';
+
 /** Awards one call reads. Records can carry hundreds of publications, which NSF sends slowly. */
 const IDS_PER_CALL = 75;
 
 /** Entries one call takes. Each can hold several award numbers. */
 const ENTRIES_PER_CALL = 1_000;
 
-export const getAwardsTool = tool('nsf_get_awards', {
+/** Citations returned per award when `publications_limit` is omitted. */
+const DEFAULT_PUBLICATIONS_LIMIT = 100;
+
+/** Most citations one call returns per award. */
+const PUBLICATIONS_LIMIT_CAP = 250;
+
+export const getAwardsTool = tool(NAME, {
   title: 'Get NSF award records',
   description:
-    "Get full NSF award records by award number: abstract, investigators, awardee, performance site, program and reference codes, and obligations by fiscal year. Set include for publications (citations with DOIs and free full-text links) and the project outcomes report; both can be long. obligated_amount is the smaller of NSF's reported figure and the sum of the fiscal-year obligations, because the reported figure often keeps money NSF later took back; reported_obligated is NSF's own number. What leads to no award comes back in not_found, and notice names each number that might be another award than the one meant.",
+    "Get full NSF award records by award number: abstract, investigators, awardee, performance site, program and reference codes, and obligations by fiscal year. Set include for publications (citations with DOIs and free full-text links, paged with publications_offset and publications_limit) and the project outcomes report; both can be long. obligated_amount is the smaller of NSF's reported figure and the sum of the fiscal-year obligations, because the reported figure often keeps money NSF later took back; reported_obligated is NSF's own number. What leads to no award comes back in not_found, and notice names each number that might be another award than the one meant.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     ids: z
@@ -43,8 +54,14 @@ export const getAwardsTool = tool('nsf_get_awards', {
     include: z
       .preprocess(loneAsList, z.array(z.enum(AWARD_SECTIONS)).default([]))
       .describe(
-        "Long sections to add. publications can hold hundreds of citations, so check publication_count first; project_outcomes is the grantee's final public report.",
+        "Long sections to add. publications returns up to publications_limit citations per award (default 100, cap 250); project_outcomes is the grantee's final public report.",
       ),
+    publications_offset: optionalOffsetInput(
+      'Citations to skip per award when publications is in include. Default 0; use publications_next_offset for the next page.',
+    ),
+    publications_limit: optionalLimitInput(
+      'Citations to return per award when publications is in include. Default 100; a larger value returns at most 250 and says so.',
+    ),
   }),
   output: z.object({
     awards: z
@@ -75,6 +92,13 @@ export const getAwardsTool = tool('nsf_get_awards', {
   },
   enrichmentTrailer: { notice: { render: renderNotice } },
   errors: [
+    {
+      reason: 'limit_too_large',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'publications_limit is over the cap and NSF_CLAMP_LIMITS is false.',
+      recovery:
+        'Call again with publications_limit at or below the maximum in the message, then page with publications_next_offset.',
+    },
     {
       reason: 'nsf_unavailable',
       code: JsonRpcErrorCode.ServiceUnavailable,
@@ -120,9 +144,35 @@ export const getAwardsTool = tool('nsf_get_awards', {
     },
   ],
 
-  async handler({ ids, include }, ctx) {
+  async handler({ ids, include, publications_limit, publications_offset }, ctx) {
     const { client } = getNsfServices();
     const call = client.startCall(ctx);
+    const wantsPublications = include.includes('publications');
+
+    let pubPage: PublicationsPage | undefined;
+    let pubNotice: string | undefined;
+    if (wantsPublications) {
+      const clamp = clampLimit(
+        {
+          cap: PUBLICATIONS_LIMIT_CAP,
+          control: 'publications_limit',
+          tool: NAME,
+          value: publications_limit ?? DEFAULT_PUBLICATIONS_LIMIT,
+        },
+        ctx,
+      );
+      if (!clamp.ok) throw ctx.fail('limit_too_large', clamp.message);
+      pubNotice = clamp.notice;
+      pubPage = { limit: clamp.limit, offset: publications_offset ?? 0 };
+    } else {
+      const ignored = [
+        publications_offset !== undefined && 'publications_offset',
+        publications_limit !== undefined && 'publications_limit',
+      ].filter(Boolean);
+      if (ignored.length > 0)
+        pubNotice = `${ignored.join(' and ')} ${ignored.length === 1 ? 'was' : 'were'} ignored because include does not list publications.`;
+    }
+
     const entries = ids.map((id) => ({ id: id.trim(), readings: readAwardNumbers(id) }));
     const readings = entries.flatMap((entry) => entry.readings);
     const numbers = [...new Set(readings.map(({ number }) => number))];
@@ -153,6 +203,7 @@ export const getAwardsTool = tool('nsf_get_awards', {
         : 'deferred_ids';
 
     const all: (string | false | undefined)[] = [
+      pubNotice,
       !isWholeBatch
         ? `NSF sent only part of this batch; call again with ${nextIds} for the rest.`
         : deferred.length > 0 &&
@@ -164,10 +215,9 @@ export const getAwardsTool = tool('nsf_get_awards', {
       unknown.length > 0 &&
         'Some numbers match no award. NSF lists only funded awards; search by title or awardee with nsf_search_awards.',
     ];
-    const awards = found.map((row) => toDetail(row, include));
+    const awards = found.map((row) => toDetail(row, include, pubPage));
     if (awards.length > 0) {
-      if (include.includes('publications') && awards.every((a) => a.publication_count === 0))
-        all.push('None of these awards lists publications.');
+      if (pubPage) all.push(publicationsNotice(awards, pubPage.offset));
       if (include.includes('project_outcomes')) all.push(outcomesNotice(awards));
     }
     all.push(unreadableMoneyNotice(found));
@@ -222,4 +272,25 @@ function otherDivision(letters: string[], { dirAbbr, divAbbr }: AwardRow): strin
   const offices = letters.filter((group) => ORGANIZATION_ABBREVIATIONS.has(group));
   const isOther = offices.every((office) => office !== divAbbr && office !== dirAbbr);
   return offices.length > 0 && isOther ? divAbbr : undefined;
+}
+
+/** Continuation, past-end, or empty notice for awards returned with publications. */
+function publicationsNotice(awards: AwardDetail[], offset: number): string | undefined {
+  if (awards.every((award) => award.publication_count === 0))
+    return 'None of these awards lists publications.';
+  const more = awards.filter((award) => award.publications_next_offset !== undefined);
+  const pastEnd =
+    offset > 0
+      ? awards
+          .filter((award) => award.publication_count > 0 && offset >= award.publication_count)
+          .map(({ id }) => id)
+      : [];
+  const nextOffset = more[0]?.publications_next_offset;
+  const parts = [
+    nextOffset !== undefined &&
+      `More publications remain for ${more.map(({ id }) => id).join(', ')}; call again with publications_offset ${nextOffset}.`,
+    pastEnd.length > 0 &&
+      `publications_offset ${offset} is past the end of publications for ${pastEnd.join(', ')}.`,
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(' ') : undefined;
 }

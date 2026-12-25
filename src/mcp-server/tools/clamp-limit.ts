@@ -17,8 +17,8 @@ type ClampedLimit = { ok: true; limit: number; notice?: string } | { ok: false; 
  * A whole number of 1 or more. `z.number().int()` would also advertise and enforce the largest safe
  * integer, and reject a bigger count that {@link clampLimit} can serve.
  */
-export function limitInput(defaultValue: number, description: string) {
-  const count = z
+function positiveWholeNumber() {
+  return z
     .number()
     .min(1)
     .check((context) => {
@@ -30,14 +30,34 @@ export function limitInput(defaultValue: number, description: string) {
           input: context.value,
         });
     })
-    .meta({ type: 'integer' })
-    .default(defaultValue);
-  return z.preprocess(blankAsUnset, count).describe(description);
+    .meta({ type: 'integer' });
+}
+
+/** A whole number of 1 or more, defaulting when left out or blank. */
+export function limitInput(defaultValue: number, description: string) {
+  return z
+    .preprocess(blankAsUnset, positiveWholeNumber().default(defaultValue))
+    .describe(description);
+}
+
+/**
+ * A whole number of 1 or more with no schema default, so the handler can tell whether the caller
+ * sent it.
+ */
+export function optionalLimitInput(description: string) {
+  return z.preprocess(blankAsUnset, positiveWholeNumber().optional()).describe(description);
 }
 
 /** How many rows to skip, 0 when left out or blank. */
 export function offsetInput(description: string) {
   return z.preprocess(blankAsUnset, z.number().int().min(0).default(0)).describe(description);
+}
+
+/**
+ * How many rows to skip with no schema default, so the handler can tell whether the caller sent it.
+ */
+export function optionalOffsetInput(description: string) {
+  return z.preprocess(blankAsUnset, z.number().int().min(0).optional()).describe(description);
 }
 
 /** Lowers `value` to `cap`, or refuses it when `NSF_CLAMP_LIMITS` is `false`. */

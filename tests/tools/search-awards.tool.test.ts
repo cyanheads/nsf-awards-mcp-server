@@ -717,7 +717,7 @@ describe('performance_district', () => {
 describe('no match', () => {
   const OLD = 'Awards before about 1990 rarely have an abstract to search.';
   const AWARDEE =
-    'awardee_name must be part of the name NSF records, such as Massachusetts Institute of Technology for MIT. Some universities are recorded as their foundation.';
+    'awardee_name must be part of the name NSF records, such as Massachusetts Institute of Technology for MIT. Try the campus or city word alone (Boulder, Urbana-Champaign, Stony Brook); some universities are recorded as their foundation.';
   const CODE = 'NSF matches nothing for a program code it does not know; try the program by name.';
   const ORGANIZATION = 'Check the code with nsf_list_reference topic organizations.';
   const WORDS =
@@ -730,7 +730,7 @@ describe('no match', () => {
   const STATES =
     'awardee_states holds US states and territories only, and an award must match awardee_country too; send one of them.';
   const SITE =
-    'performance_site must be part of the institution name NSF records, such as University of California-Berkeley for UC Berkeley.';
+    'performance_site must be part of the institution name NSF records, such as University of California-Berkeley for UC Berkeley, or try the campus or city word alone (Boulder, Urbana-Champaign, Stony Brook).';
   beforeEach(() => {
     nsfHolds(nsf, 0);
     nsfHasNoList();
@@ -894,7 +894,7 @@ describe('a notice', () => {
       { ...asked, 'perf_inst.perf_inst_name': '"UC Berkeley"' },
     ]);
     const notice =
-      'NSF gives a host institution for about nine in ten fellows who started in 2012 or later and almost none before, so earlier fellows are missing here. performance_site looks like a short form, which can match other institutions and miss the one you mean, so check the sites with nsf_get_awards. If they are wrong or few, send the full name NSF records, such as University of California-Berkeley for UC Berkeley.';
+      'NSF gives a host institution for about nine in ten fellows who started in 2012 or later and almost none before, so earlier fellows are missing here. performance_site looks like a short form, which can match other institutions and miss the one you mean, so check which sites it found. If they are wrong or few, send the full name NSF records, such as University of California-Berkeley for UC Berkeley.';
     expect(output.applied_filters.performance_site).toBe('UC Berkeley');
     expect(output.notice).toBe(notice);
     expect(unescapeMarkdown(text)).toContain(notice);
@@ -1152,8 +1152,10 @@ describe('an award', () => {
         id: '2400001',
         managing_program_code: '165000',
         obligated_amount: 500_000,
+        performance_site: 'Northfield State University',
         pi: 'Avery Q Lindqvist',
         program_names: 'BIOLOGICAL OCEANOGRAPHY',
+        program_officer: 'Morgan Tellier',
         publication_count: 2,
         start_date: '2024-10-01',
         terminated: true,
@@ -1202,6 +1204,38 @@ describe('an award', () => {
       state: 'VT',
     });
     expect(text).not.toMatch(/LITTLE HOLLOW|VT00/);
+  });
+
+  it('includes program_officer and performance_site on both surfaces, withholding home sites for fellows', async () => {
+    nsfHolds(nsf, 3, {
+      rowAt: (position) =>
+        position === 0
+          ? rawAward()
+          : position === 1
+            ? rawFellow({ id: '2400002' })
+            : rawFellow({
+                id: '2400003',
+                perfCity: 'CAMBRIDGE',
+                perfDistrictCode: 'MA05',
+                perfLocation: 'Riverbend Institute',
+                perfStateCode: 'MA',
+              }),
+    });
+    const { output, text } = await search();
+    expect(output.awards[0]).toMatchObject({
+      performance_site: 'Northfield State University',
+      program_officer: 'Morgan Tellier',
+    });
+    expect(output.awards[1]?.program_officer).toBe('Morgan Tellier');
+    expect(output.awards[1]).not.toHaveProperty('performance_site');
+    expect(output.awards[2]).toMatchObject({
+      performance_site: 'Riverbend Institute',
+      program_officer: 'Morgan Tellier',
+    });
+    expect(text).toContain('**Program officer:** Morgan Tellier');
+    expect(text).toContain('**Performance site:** Northfield State University');
+    expect(text).toContain('**Performance site:** Riverbend Institute');
+    expect(text).not.toMatch(/CAMBRIDGE|MA05|Vantongeren, Marisol/i);
   });
 });
 

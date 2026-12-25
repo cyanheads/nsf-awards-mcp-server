@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 import { getAwardsTool } from '@/mcp-server/tools/definitions/get-awards.tool.js';
 import { awardsBody, rawAward } from '../helpers/award-rows.js';
 import { AWARDS, queryOf, useFakeNsf } from '../helpers/fake-nsf.js';
+import { rawPublication } from '../helpers/publication-rows.js';
 
 const SEED = 20_261_222;
 const nsf = useFakeNsf();
@@ -117,4 +118,74 @@ describe('nsf_get_awards', () => {
       );
     },
   );
+
+  it('slices publications consistently across counts, offsets, and limits without gaps or repeats', async () => {
+    let currentTotal = 0;
+    nsf.answerAll(AWARDS, () => {
+      const jrnl = Array.from({ length: currentTotal }, (_, i) =>
+        rawPublication({ artTitl: `Paper ${i}`, parPblcId: String(10_500_000 + i) }),
+      );
+      return Response.json(awardsBody([rawAward({ id: '2500000', jrnl })]));
+    });
+
+    await fc.assert(
+      fc.asyncProperty(
+        fc.integer({ max: 320, min: 0 }),
+        fc.integer({ max: 350, min: 0 }),
+        fc.integer({ max: 350, min: 1 }),
+        async (total, offset, limit) => {
+          currentTotal = total;
+          const effectiveLimit = Math.min(limit, 250);
+          const result = await runToolContract(getAwardsTool, {
+            ids: ['2500000'],
+            include: ['publications'],
+            publications_limit: limit,
+            publications_offset: offset,
+          });
+          expect(result.isError).toBeFalsy();
+          const structured = result.structuredContent as unknown as {
+            awards: {
+              publication_count: number;
+              publications: { title?: string }[];
+              publications_next_offset?: number;
+            }[];
+          };
+          const [award] = structured.awards;
+          expect(award?.publication_count).toBe(total);
+          const expectedCount = offset >= total ? 0 : Math.min(effectiveLimit, total - offset);
+          expect(award?.publications).toHaveLength(expectedCount);
+          if (expectedCount > 0) {
+            expect(award?.publications[0]?.title).toBe(`Paper ${offset}`);
+            expect(award?.publications.at(-1)?.title).toBe(`Paper ${offset + expectedCount - 1}`);
+          }
+          const expectedNext =
+            offset + effectiveLimit < total ? offset + effectiveLimit : undefined;
+          expect(award?.publications_next_offset).toBe(expectedNext);
+        },
+      ),
+      { numRuns: 60, seed: SEED },
+    );
+
+    // Walking publications_next_offset from 0 reconstructs the full list with no gaps or repeats.
+    currentTotal = 310;
+    const seen: string[] = [];
+    let offset: number | undefined = 0;
+    while (offset !== undefined) {
+      const currentOffset: number = offset;
+      const page = await runToolContract(getAwardsTool, {
+        ids: ['2500000'],
+        include: ['publications'],
+        publications_limit: 90,
+        publications_offset: currentOffset,
+      });
+      expect(page.isError).toBeFalsy();
+      const body = page.structuredContent as unknown as {
+        awards: { publications: { title?: string }[]; publications_next_offset?: number }[];
+      };
+      const [award] = body.awards;
+      seen.push(...(award?.publications.map((p) => p.title ?? '') ?? []));
+      offset = award?.publications_next_offset;
+    }
+    expect(seen).toEqual(Array.from({ length: 310 }, (_, i) => `Paper ${i}`));
+  });
 });

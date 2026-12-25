@@ -115,10 +115,12 @@ describe('the awards table', () => {
         managing_program_code: '165000',
         obligated_amount: 500_000,
         performance_district: 'WA07',
+        performance_site: 'Northfield State University',
         performance_state: 'WA',
         pi: 'Avery Q Lindqvist',
         program_element_codes: '165000',
         program_names: 'BIOLOGICAL OCEANOGRAPHY',
+        program_officer: 'Morgan Tellier',
         program_reference_codes: '1045,9150',
         reported_obligated: 500_000,
         start_date: '2024-10-01',
@@ -143,7 +145,7 @@ describe('the awards table', () => {
       terminated: false,
       title: 'Untitled',
     });
-    expect(Object.keys(row)).toHaveLength(27);
+    expect(Object.keys(row)).toHaveLength(29);
   });
 
   it('has the same types when the first rows are all NULL', async () => {
@@ -167,6 +169,7 @@ describe('the awards table', () => {
       'awardee_uei VARCHAR',
       'awardee_state VARCHAR',
       'awardee_country VARCHAR',
+      'performance_site VARCHAR',
       'performance_state VARCHAR',
       'performance_district VARCHAR',
       'directorate VARCHAR',
@@ -174,6 +177,7 @@ describe('the awards table', () => {
       'division_code VARCHAR',
       'managing_program_code VARCHAR',
       'program_names VARCHAR',
+      'program_officer VARCHAR',
       'program_element_codes VARCHAR',
       'program_reference_codes VARCHAR',
       'award_type VARCHAR',
@@ -323,7 +327,7 @@ describe('a person', () => {
     ]);
     const rows = await rowsOf(
       tables,
-      `SELECT awardee, awardee_kind, awardee_uei, awardee_state, awardee_country, performance_state, performance_district FROM ${tables.awardsTable} ORDER BY id`,
+      `SELECT awardee, awardee_kind, awardee_uei, awardee_state, awardee_country, performance_site, performance_state, performance_district, program_officer FROM ${tables.awardsTable} ORDER BY id`,
     );
     const fellow = {
       awardee: 'Marisol Vantongeren',
@@ -332,12 +336,13 @@ describe('a person', () => {
       awardee_state: 'VT',
       awardee_uei: null,
       performance_district: null,
+      program_officer: 'Morgan Tellier',
     };
     expect(rows).toEqual([
       // The site is the fellow, then NSF's placeholder, then a host institution.
-      { ...fellow, performance_state: null },
-      { ...fellow, performance_state: null },
-      { ...fellow, performance_state: 'OR' },
+      { ...fellow, performance_site: null, performance_state: null },
+      { ...fellow, performance_site: null, performance_state: null },
+      { ...fellow, performance_site: 'Riverbend Institute', performance_state: 'OR' },
     ]);
   });
 

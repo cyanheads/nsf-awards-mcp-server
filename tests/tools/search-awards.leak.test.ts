@@ -213,6 +213,29 @@ describe('contact details', () => {
     expectNone(everything, [...markersOf(raw), 'NH01', 'Sweden', 'Vantongeren, Marisol']);
   });
 
+  it('of a fellow at a host show the host name only, never city, district, or contact details', async () => {
+    const raw = rawFellow({
+      ...MARKED,
+      awardeeAddress: '',
+      awardeeCity: 'zyxHomeCity',
+      perfCity: 'zyxPerfCity',
+      perfDistrictCode: 'MA05',
+      perfLocation: 'Riverbend Institute',
+      perfStateCode: 'MA',
+    });
+    const { everything, isError, result, text } = await everythingFrom(
+      { facets: true },
+      { awards: () => Response.json(awardsBody([raw])) },
+    );
+    expect(isError).toBe(false);
+    expect(result.structuredContent).toMatchObject({
+      awards: [{ performance_site: 'Riverbend Institute', program_officer: 'Morgan Tellier' }],
+    });
+    expect(text).toContain('**Performance site:** Riverbend Institute');
+    expect(text).toContain('**Program officer:** Morgan Tellier');
+    expectNone(everything, [...markersOf(raw), 'MA05']);
+  });
+
   it('of a person dropped from a district leave no trace of the person', async () => {
     const raw = rawFellow({
       ...MARKED,

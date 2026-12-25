@@ -11,7 +11,7 @@ import {
   runToolContract,
 } from '@cyanheads/mcp-ts-core/testing';
 import { toolContractSuite } from '@cyanheads/mcp-ts-core/testing/vitest';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAwardsTool } from '@/mcp-server/tools/definitions/get-awards.tool.js';
 import type { AwardDetail } from '@/services/nsf/award-mapper.js';
 import {
@@ -33,7 +33,7 @@ import {
   webPage,
 } from '../helpers/fake-nsf.js';
 import { rawPublication } from '../helpers/publication-rows.js';
-import { leavesOf, textOf, unescapeMarkdown } from '../helpers/tool-results.js';
+import { leavesOf, successOf, textOf, unescapeMarkdown } from '../helpers/tool-results.js';
 
 const nsf = useFakeNsf();
 
@@ -53,15 +53,22 @@ function nsfHolds(rows: RawAward[], pageSize = Number.POSITIVE_INFINITY): void {
   });
 }
 
-async function getAwards(ids: string[], include?: ('project_outcomes' | 'publications')[]) {
+async function getAwards(
+  ids: string[],
+  include?: ('project_outcomes' | 'publications')[],
+  paging?: { publications_limit?: number; publications_offset?: number },
+) {
   const result = await succeed(() =>
-    runToolContract(getAwardsTool, { ids, ...(include && { include }) }),
+    runToolContract(getAwardsTool, { ids, ...(include && { include }), ...paging }),
   );
-  expect(result.isError, textOf(result)).toBeFalsy();
-  // A client gets JSON, which has no key for an undefined value.
-  const output: Output = JSON.parse(JSON.stringify(result.structuredContent));
-  return { output, text: textOf(result) };
+  return successOf<Output>(result);
 }
+
+/** Numbered citations for publication-paging tests. */
+const citations = (count: number) =>
+  Array.from({ length: count }, (_, i) =>
+    rawPublication({ artTitl: `Citation ${i + 1}`, parPblcId: String(10_500_001 + i) }),
+  );
 
 const UNREADABLE =
   'Some entries are not award numbers. Send each as seven digits, such as 1420634, or with its division, such as DMR-1420634.';
@@ -318,6 +325,25 @@ describe('a number that might be another award', () => {
     expect(output.notice).toBeUndefined();
   });
 
+  it('has no doubtful notice for closed NSF division prefixes', async () => {
+    nsfHolds([
+      rawAward({ divAbbr: 'IIS', id: '9411306' }),
+      rawAward({ divAbbr: 'CNS', id: '9527163' }),
+      rawAward({ divAbbr: 'CNS', id: '9810444' }),
+    ]);
+    const { output } = await getAwards([
+      'IRI9411306',
+      'NCR9527163',
+      'NSF Cooperative Agreement IRI-9411306',
+      'IRI-9411306',
+      'NCR-9527163',
+      'ANIR-9810444',
+    ]);
+    expect(output.awards.map(({ id }) => id)).toEqual(['9411306', '9527163', '9810444']);
+    expect(output.not_found).toEqual([]);
+    expect(output.notice).toBeUndefined();
+  });
+
   it('is named once for each way it was sent, in the place of the first', async () => {
     nsfHolds([rawAward({ id: '0923988' }), rawAward({ id: '2400002' })]);
     const { output } = await getAwards(['0923988', '2400002', '923988', 'XY-0923988', '923988']);
@@ -489,6 +515,243 @@ describe('include', () => {
       structuredContent: { error: { code: JsonRpcErrorCode.InvalidParams } },
     });
   });
+
+  it('defaults to 100 citations per award and reports publications_next_offset for longer lists', async () => {
+    nsfHolds([rawAward({ id: '1734006', jrnl: citations(120) })]);
+    const { output, text } = await getAwards(['1734006'], ['publications']);
+    const [award] = output.awards;
+    expect(award?.publication_count).toBe(120);
+    expect(award?.publications).toHaveLength(100);
+    expect(award?.publications?.[0]?.title).toBe('Citation 1');
+    expect(award?.publications?.[99]?.title).toBe('Citation 100');
+    expect(award?.publications_next_offset).toBe(100);
+    expect(output.notice).toBe(
+      'More publications remain for 1734006; call again with publications_offset 100.',
+    );
+    expect(text).toContain('**Publications: 100 of 120**');
+    expect(text).toContain('**Next publications offset:** 100');
+  });
+});
+
+describe('publication paging', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('pages through a 564-citation award from first page through past-end', async () => {
+    nsfHolds([rawAward({ id: '1734006', jrnl: citations(564) })]);
+
+    const page1 = await getAwards(['1734006'], ['publications']);
+    expect(page1.output.awards[0]).toMatchObject({
+      publication_count: 564,
+      publications_next_offset: 100,
+    });
+    expect(page1.output.awards[0]?.publications).toHaveLength(100);
+    expect(page1.output.notice).toBe(
+      'More publications remain for 1734006; call again with publications_offset 100.',
+    );
+    const plain1 = unescapeMarkdown(page1.text);
+    for (const { path, value } of leavesOf(page1.output)) {
+      if (typeof value === 'boolean') continue;
+      const shown = /amount|obligated|estimated_total/.test(path)
+        ? `${Number(value) < 0 ? '-' : ''}$${Math.abs(Number(value)).toLocaleString('en-US')}`
+        : String(value);
+      expect(plain1, path).toContain(shown);
+    }
+
+    const lastPage = await getAwards(['1734006'], ['publications'], {
+      publications_limit: 100,
+      publications_offset: 500,
+    });
+    expect(lastPage.output.awards[0]?.publication_count).toBe(564);
+    expect(lastPage.output.awards[0]?.publications).toHaveLength(64);
+    expect(lastPage.output.awards[0]?.publications?.[0]?.title).toBe('Citation 501');
+    expect(lastPage.output.awards[0]?.publications?.[63]?.title).toBe('Citation 564');
+    expect(lastPage.output.awards[0]).not.toHaveProperty('publications_next_offset');
+    expect(lastPage.output.notice).toBeUndefined();
+    expect(lastPage.text).toContain('**Publications: 64 of 564**');
+    expect(lastPage.text).not.toContain('Next publications offset');
+
+    const pastEnd = await getAwards(['1734006'], ['publications'], {
+      publications_limit: 100,
+      publications_offset: 564,
+    });
+    expect(pastEnd.output.awards[0]?.publication_count).toBe(564);
+    expect(pastEnd.output.awards[0]?.publications).toEqual([]);
+    expect(pastEnd.output.awards[0]).not.toHaveProperty('publications_next_offset');
+    expect(pastEnd.output.notice).toBe(
+      'publications_offset 564 is past the end of publications for 1734006.',
+    );
+    expect(pastEnd.text).toContain('**Publications: 0 of 564**');
+  });
+
+  it('slices each award independently in multi-award calls and names only affected awards', async () => {
+    nsfHolds([
+      rawAward({ id: '1734006', jrnl: citations(564) }),
+      rawAward({ id: '1755125', jrnl: citations(165) }),
+      rawAward({ id: '1454151', jrnl: citations(21) }),
+      rawAward({ id: '2535322', jrnl: [] }),
+    ]);
+
+    const first = await getAwards(['1734006', '1755125', '1454151', '2535322'], ['publications']);
+    expect(
+      first.output.awards.map((a) => [a.id, a.publications?.length, a.publications_next_offset]),
+    ).toEqual([
+      ['1734006', 100, 100],
+      ['1755125', 100, 100],
+      ['1454151', 21, undefined],
+      ['2535322', 0, undefined],
+    ]);
+    expect(first.output.notice).toBe(
+      'More publications remain for 1734006, 1755125; call again with publications_offset 100.',
+    );
+
+    const second = await getAwards(['1734006', '1755125', '1454151', '2535322'], ['publications'], {
+      publications_limit: 100,
+      publications_offset: 100,
+    });
+    expect(
+      second.output.awards.map((a) => [a.id, a.publications?.length, a.publications_next_offset]),
+    ).toEqual([
+      ['1734006', 100, 200],
+      ['1755125', 65, undefined],
+      ['1454151', 0, undefined],
+      ['2535322', 0, undefined],
+    ]);
+    expect(second.output.notice).toBe(
+      'More publications remain for 1734006; call again with publications_offset 200. publications_offset 100 is past the end of publications for 1454151.',
+    );
+  });
+
+  it('keeps the empty-publications notice when all awards have zero citations, even with offset > 0', async () => {
+    nsfHolds([rawAward({ id: '2535322', jrnl: [] }), rawAward({ id: '2624343', jrnl: [] })]);
+    const { output } = await getAwards(['2535322', '2624343'], ['publications'], {
+      publications_offset: 50,
+    });
+    expect(output.notice).toBe('None of these awards lists publications.');
+  });
+
+  it('clamps publications_limit over 250 when NSF_CLAMP_LIMITS is true', async () => {
+    nsfHolds([rawAward({ id: '1734006', jrnl: citations(300) })]);
+    const { output, text } = await getAwards(['1734006'], ['publications'], {
+      publications_limit: 500,
+    });
+    expect(output.awards[0]?.publications).toHaveLength(250);
+    expect(output.awards[0]?.publications_next_offset).toBe(250);
+    expect(output.notice).toBe(
+      'publications_limit 500 was reduced to 250, the most one call returns. More publications remain for 1734006; call again with publications_offset 250.',
+    );
+    expect(unescapeMarkdown(text)).toContain('publications_limit 500 was reduced to 250');
+  });
+
+  it('fails with limit_too_large when publications_limit > 250 and NSF_CLAMP_LIMITS=false', async () => {
+    vi.stubEnv('NSF_CLAMP_LIMITS', 'false');
+    vi.resetModules();
+    const { disposeNsfServices, initNsfServices } = await import('@/services/nsf/nsf-services.js');
+    const { getAwardsTool: strictTool } = await import(
+      '@/mcp-server/tools/definitions/get-awards.tool.js'
+    );
+    initNsfServices();
+    try {
+      nsfHolds([rawAward({ id: '1734006', jrnl: citations(300) })]);
+      const result = await succeed(() =>
+        runToolContract(strictTool, {
+          ids: ['1734006'],
+          include: ['publications'],
+          publications_limit: 251,
+        }),
+      );
+      expect(result).toMatchObject({
+        isError: true,
+        structuredContent: {
+          error: {
+            code: JsonRpcErrorCode.ValidationError,
+            data: {
+              reason: 'limit_too_large',
+              recovery: {
+                hint: 'Call again with publications_limit at or below the maximum in the message, then page with publications_next_offset.',
+              },
+            },
+          },
+        },
+      });
+      expect(textOf(result)).toContain('limit_too_large');
+      expect(textOf(result)).toContain('publications_limit');
+      expect(nsf.requests).toHaveLength(0);
+
+      // At the exact cap of 250, the call succeeds.
+      const { output: capOutput } = successOf<Output>(
+        await succeed(() =>
+          runToolContract(strictTool, {
+            ids: ['1734006'],
+            include: ['publications'],
+            publications_limit: 250,
+          }),
+        ),
+      );
+      expect(capOutput.awards[0]?.publications).toHaveLength(250);
+      expect(capOutput.awards[0]?.publications_next_offset).toBe(250);
+
+      // Without publications in include, publications_limit > 250 is ignored (not limit_too_large).
+      const { output: ignoredOutput } = successOf<Output>(
+        await succeed(() =>
+          runToolContract(strictTool, {
+            ids: ['1734006'],
+            include: [],
+            publications_limit: 500,
+          }),
+        ),
+      );
+      expect(ignoredOutput.awards[0]).not.toHaveProperty('publications');
+      expect(ignoredOutput.notice).toBe(
+        'publications_limit was ignored because include does not list publications.',
+      );
+    } finally {
+      disposeNsfServices();
+    }
+  });
+
+  it('ignores publications_offset and publications_limit without publications in include (no clamping)', async () => {
+    nsfHolds([rawAward({ id: '1734006', jrnl: citations(300) })]);
+
+    const onlyLimit = await getAwards(['1734006'], [], { publications_limit: 500 });
+    expect(onlyLimit.output.awards[0]).not.toHaveProperty('publications');
+    expect(onlyLimit.output.notice).toBe(
+      'publications_limit was ignored because include does not list publications.',
+    );
+
+    const onlyOffset = await getAwards(['1734006'], ['project_outcomes'], {
+      publications_offset: 0,
+    });
+    expect(onlyOffset.output.notice).toContain(
+      'publications_offset was ignored because include does not list publications.',
+    );
+
+    const both = await getAwards(['1734006'], undefined, {
+      publications_limit: 500,
+      publications_offset: 100,
+    });
+    expect(both.output.notice).toBe(
+      'publications_offset and publications_limit were ignored because include does not list publications.',
+    );
+
+    const neither = await getAwards(['1734006']);
+    expect(neither.output.notice).toBeUndefined();
+  });
+
+  it.each([
+    { publications_limit: 0 },
+    { publications_limit: -1 },
+    { publications_limit: 1.5 },
+    { publications_offset: -1 },
+    { publications_offset: 1.5 },
+  ])('rejects invalid paging input %j even without publications in include', async (paging) => {
+    const result = await runToolContract(getAwardsTool, { ids: ['2400001'], ...paging });
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: JsonRpcErrorCode.InvalidParams } },
+    });
+  });
 });
 
 describe('money that cannot be read', () => {
@@ -654,11 +917,22 @@ describe('content[]', () => {
 describe('an outcomes report that NSF cut', () => {
   const NONE = 'None of these awards has an outcomes report yet.';
   const HEADING = '**Project outcomes report (cut off by NSF)**';
+  const pad500k = (body: string) => {
+    const head = `<div class="porColContainerWBG">\n<div class="porContentCol">${body}<img src="data:image/png;base64,`;
+    return `${head}${'A'.repeat(500_000 - head.length)}`;
+  };
   const reports = {
     cut: cutReport(rawReport(`<p>${'Reefs recover. '.repeat(400)}</p>`)),
+    cut500k: pad500k('<p>Reefs recover after bleaching.</p>'),
     emptied: cutReport(rawReport(`<!--${'mso '.repeat(1_200)}--><p>Reefs recover.</p>`)),
+    emptied500k: pad500k('<p style="text-align: center;">'),
     whole: rawReport('<p>Corals <b>recover</b>.</p>'),
+    whole500k: rawReport(`<p>Corals <b>recover</b>.</p>${' '.repeat(500_000)}`),
   };
+  const PARTIAL_CUT = (ids: string) =>
+    `NSF cut off the outcomes report of ${ids}; its API does not have the rest.`;
+  const EMPTY_CUT = (ids: string) =>
+    `NSF has an outcomes report for ${ids}, but cut it before any text; its API returns none of it.`;
   /** Awards 2400001, 2400002, and so on with these reports, asked for together. */
   async function getReports(
     kinds: (keyof typeof reports | 'none')[],
@@ -701,28 +975,45 @@ describe('an outcomes report that NSF cut', () => {
       project_outcomes_cut_by_nsf: true,
     });
     expect(output.awards[0]).not.toHaveProperty('project_outcomes');
-    expect(output.notice).toBe(
-      'NSF cut off the outcomes report of 2400001; its API does not have the rest.',
-    );
+    expect(output.notice).toBe(EMPTY_CUT('2400001'));
     expect(text).toContain(HEADING);
+    expect(unescapeMarkdown(text)).toContain(EMPTY_CUT('2400001'));
+  });
+
+  it('marks 500,000-character cuts and separates partial-cut from empty-cut notices', async () => {
+    const { output, text } = await getReports(['emptied500k', 'cut500k'], ['project_outcomes']);
+    expect(output.awards[0]).toMatchObject({
+      has_project_outcomes: false,
+      id: '2400001',
+      project_outcomes_cut_by_nsf: true,
+    });
+    expect(output.awards[0]).not.toHaveProperty('project_outcomes');
+    expect(output.awards[1]).toMatchObject({
+      has_project_outcomes: true,
+      id: '2400002',
+      project_outcomes: 'Reefs recover after bleaching.',
+      project_outcomes_cut_by_nsf: true,
+    });
+    const expected = `${PARTIAL_CUT('2400002')} ${EMPTY_CUT('2400001')}`;
+    expect(output.notice).toBe(expected);
+    expect(unescapeMarkdown(text)).toContain(expected);
+    expect(text.split(HEADING)).toHaveLength(3);
   });
 
   it.each([
-    [['emptied', 'none'], ['2400001']],
-    [['none', 'cut'], ['2400002']],
-    [
-      ['cut', 'emptied', 'whole', 'none'],
-      ['2400001', '2400002'],
-    ],
-  ] as const)('is the only thing said of %j', async (kinds, cut) => {
+    [['emptied', 'none'], EMPTY_CUT('2400001')],
+    [['emptied500k', 'none'], EMPTY_CUT('2400001')],
+    [['none', 'cut'], PARTIAL_CUT('2400002')],
+    [['none', 'cut500k'], PARTIAL_CUT('2400002')],
+    [['cut', 'emptied', 'whole', 'none'], `${PARTIAL_CUT('2400001')} ${EMPTY_CUT('2400002')}`],
+  ] as const)('is the only thing said of %j', async (kinds, notice) => {
     const { output } = await getReports([...kinds], ['project_outcomes']);
-    expect(output.notice).toBe(
-      `NSF cut off the outcomes report of ${cut.join(', ')}; its API does not have the rest.`,
-    );
+    expect(output.notice).toBe(notice);
   });
 
   it.each([
     [['whole'], undefined],
+    [['whole500k'], undefined],
     [['whole', 'none'], undefined],
     [['none', 'none'], NONE],
   ] as const)('is not spoken of with %j', async (kinds, notice) => {
