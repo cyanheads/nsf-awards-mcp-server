@@ -27,12 +27,14 @@ interface Origin {
   /** What NSF's lists said about organizations and programs. */
   lookupNotices: string[];
   query: RewrittenQuery | undefined;
+  /** NSF's awardee filing name when `performance_site` matches a known official institution name. */
+  siteAlternateName: string | undefined;
 }
 
 /** Everything a caller should know about these filters, by when it holds. */
 export function explainFilters(
   applied: AppliedFilters,
-  { fiscalYear, input, lookupNotices, query }: Origin,
+  { fiscalYear, input, lookupNotices, query, siteAlternateName }: Origin,
 ): Pick<NormalizedFilters, 'matchNotices' | 'noMatchHints' | 'notices'> {
   const hasTwin = hasOtherForm(applied.awardee_name) || hasOtherForm(applied.performance_site);
   return {
@@ -43,6 +45,8 @@ export function explainFilters(
       /[\p{L}\p{N}][+#]/u.test(query?.sent ?? '') &&
         'NSF ignores + and # in query, so C++ and C# find the same awards as C.',
       ...oneSpellingNotice(applied),
+      siteAlternateName !== undefined &&
+        `NSF also records this institution as ${siteAlternateName}; repeat the call with that name as performance_site to check.`,
       hasTwin &&
         'NSF records some names with & and others with and; repeat the call with the other form for the rest.',
       applied.performance_site !== undefined &&
@@ -105,7 +109,7 @@ function shortFormNotices({ awardee_name: awardee, performance_site: site }: App
     );
   if (isShortForm(site))
     notices.push(
-      'performance_site looks like a short form, which can match other institutions and miss the one you mean, so check the sites with nsf_get_awards. If they are wrong or few, send the full name NSF records, such as University of California-Berkeley for UC Berkeley.',
+      'performance_site looks like a short form, which can match other institutions and miss the one you mean, so check which sites it found. If they are wrong or few, send the full name NSF records, such as University of California-Berkeley for UC Berkeley.',
     );
   return notices;
 }
@@ -203,7 +207,7 @@ function noMatchHints(
     hints.push('NSF matches nothing for a program code it does not know; try the program by name.');
   if (applied.awardee_name)
     hints.push(
-      'awardee_name must be part of the name NSF records, such as Massachusetts Institute of Technology for MIT. Some universities are recorded as their foundation.',
+      'awardee_name must be part of the name NSF records, such as Massachusetts Institute of Technology for MIT. Try the campus or city word alone (Boulder, Urbana-Champaign, Stony Brook); some universities are recorded as their foundation.',
     );
   if (awardee && hasAccents(searchableText(awardee)))
     hints.push(
@@ -224,7 +228,11 @@ function noMatchHints(
     );
   if (applied.performance_site)
     hints.push(
-      'performance_site must be part of the institution name NSF records, such as University of California-Berkeley for UC Berkeley.',
+      'performance_site must be part of the institution name NSF records, such as University of California-Berkeley for UC Berkeley, or try the campus or city word alone (Boulder, Urbana-Champaign, Stony Brook).',
+    );
+  if (applied.program_officer?.includes(' '))
+    hints.push(
+      'NSF often records a program officer with a middle initial or a short first name; try the last name alone.',
     );
   if (applied.person_last_name?.includes(' '))
     hints.push('person_last_name has several words; try one of them.');

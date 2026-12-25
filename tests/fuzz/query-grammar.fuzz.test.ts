@@ -332,4 +332,38 @@ describe('rewriteQuery', () => {
     );
     expect(outcomes).toEqual(new Set([true, false]));
   });
+
+  it('handles Hawaiian ʻokina and trailing ? invariants across random Boolean combinations', () => {
+    const trailingTerms = [
+      'matter?',
+      'gene?',
+      'café?',
+      'Hawaiʻi',
+      'Hawaiʻi?',
+      "Hawai'i",
+      'self-assembly?',
+      '"dark matter"?',
+      'coral',
+    ];
+    let checked = 0;
+    fc.assert(
+      fc.property(expressionOf(trailingTerms), (node) => {
+        const query = write(node);
+        const result = rewriteQuery(query);
+        if (!result.ok) return;
+        checked++;
+        expect(result.sent).toMatch(
+          /^(?:"[^"]*"|[\p{L}\p{N}*?]+)(?: (?:AND|OR|NOT) (?:"[^"]*"|[\p{L}\p{N}*?]+))*$/u,
+        );
+        expect(result.sent.length).toBeLessThanOrEqual(1_500);
+        // Under NOT, a bare word ending in ? never adds the stripped plain word to NOT unless typed.
+        const excludedTerms = new Set(termsOf(node, true));
+        if (excludedTerms.has('matter?') && !excludedTerms.has('matter')) {
+          expect(result.sent).not.toMatch(/ NOT matter(?:\s|$)/);
+        }
+      }),
+      { numRuns: 1_500, seed: SEED },
+    );
+    expect(checked).toBeGreaterThan(400);
+  });
 });

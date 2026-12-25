@@ -191,8 +191,19 @@ describe('rewriteQuery', () => {
       [
         'an apostrophe that is a letter',
         'Hawaiʻi',
-        'Hawaiʻi OR "Hawai\'i" OR "Hawai’i" OR "Hawai i"',
+        'Hawaiʻi OR Hawaii OR "Hawai\'i" OR "Hawai’i" OR "Hawai i"',
       ],
+      [
+        'a Hawaiian name with a straight apostrophe',
+        "Hawai'i",
+        '"Hawai\'i" OR "Hawaii" OR "Hawai’i" OR "Hawai i"',
+      ],
+      ['Oʻahu with an ʻokina', 'Oʻahu', 'Oʻahu OR Oahu OR "O\'ahu" OR "O’ahu" OR "O ahu"'],
+      ["O'ahu with a straight apostrophe", "O'ahu", '"O\'ahu" OR "Oahu" OR "O’ahu" OR "O ahu"'],
+      ['Kauaʻi with an ʻokina', 'Kauaʻi', 'Kauaʻi OR Kauai OR "Kaua\'i" OR "Kaua’i" OR "Kaua i"'],
+      ['ʻIolani with a leading ʻokina', 'ʻIolani', 'ʻIolani OR Iolani'],
+      ['‘Iolani with a leading curly quote', '‘Iolani', '"‘Iolani" OR "Iolani"'],
+      ['Hawaiʻi with a wildcard', 'Hawaiʻi*', 'Hawaiʻi* OR Hawaii*'],
       ['a ligature', 'scientiﬁc', 'scientific OR scientiﬁc'],
       ['a ligature and a small digit', 'eﬃcient-CO₂', '"efficient-CO2" OR "eﬃcient-CO2"'],
       ['a ligature and an accent', 'ﬁancé', 'fiancé OR fiance OR ﬁancé'],
@@ -224,8 +235,9 @@ describe('rewriteQuery', () => {
       // Most awards hold the word a.
       ['5 Å resolution', '5 AND Å AND resolution'],
       ['Å*', 'Å*'],
-      // NSF takes no wildcard beside an apostrophe.
-      ['Hawaiʻi*', 'Hawaiʻi*'],
+      // Only a trailing ʻokina/apostrophe between consonants keeps no joined form.
+      ['ʻ', 'ʻ'],
+      ['ʻʻ', 'ʻʻ'],
     ])('has no other of %s', (query, expected) => {
       expect(rewriteQuery(query)).toMatchObject({ notices: [], sent: expected });
     });
@@ -277,6 +289,21 @@ describe('rewriteQuery', () => {
           'are not searched in a phrase',
           '"résumé writing" NOT resume',
           '"résumé writing" NOT resume',
+        ],
+        [
+          'leave out the joined Hawaiian spelling too',
+          'coral NOT Hawaiʻi',
+          'coral NOT Hawaiʻi NOT Hawaii NOT "Hawai\'i" NOT "Hawai’i" NOT "Hawai i"',
+        ],
+        [
+          'keep Hawaii when the query asks for it',
+          'Hawaii NOT Hawaiʻi',
+          'Hawaii NOT Hawaiʻi NOT "Hawai\'i" NOT "Hawai’i" NOT "Hawai i"',
+        ],
+        [
+          'do not search Hawaii when the query leaves it out',
+          'Hawaiʻi NOT Hawaii',
+          'Hawaiʻi OR "Hawai\'i" OR "Hawai’i" OR "Hawai i" NOT Hawaii',
         ],
       ])('%s: %s', (_case, query, expected) => {
         expect(sent(query)).toBe(expected);
@@ -544,6 +571,97 @@ describe('rewriteQuery', () => {
         expect(rewriteQuery(query)).toMatchObject({ notices: [], ok: true });
       },
     );
+  });
+
+  describe('trailing question mark', () => {
+    const ALSO_WITHOUT =
+      'NSF reads ? as a one-letter wildcard, so a word ending in ? was also searched without it.';
+    const REMOVED = 'NSF reads ? as a one-letter wildcard, so a trailing ? was removed.';
+
+    it.each([
+      ['dark matter?', 'dark AND matter? OR dark AND matter', [ALSO_WITHOUT]],
+      ['gene?', 'gene? OR gene', [ALSO_WITHOUT]],
+      ['café?', 'café? OR café OR cafe OR cafe?', [ALSO_WITHOUT]],
+      [
+        'Distributed-Computing: What Does it Compute?',
+        '"Distributed-Computing:" AND What AND Does AND it AND Compute? OR "Distributed-Computing:" AND What AND Does AND it AND Compute',
+        [ALSO_WITHOUT],
+      ],
+      [
+        'What Controls Selenenic Acids? Understanding the Biochemistry of Selenocysteine',
+        'What AND Controls AND Selenenic AND Acids? AND Understanding AND the AND Biochemistry AND of AND Selenocysteine OR What AND Controls AND Selenenic AND Acids AND Understanding AND the AND Biochemistry AND of AND Selenocysteine',
+        [ALSO_WITHOUT],
+      ],
+      [
+        'Why is there a meridional overturning circulation in the Atlantic Ocean but not in the Pacific?',
+        'Why AND is AND there AND a AND meridional AND overturning AND circulation AND in AND the AND Atlantic AND Ocean AND but AND not AND Pacific? OR Why AND is AND there AND a AND meridional AND overturning AND circulation AND in AND the AND Atlantic AND Ocean AND but AND not AND Pacific',
+        ['Lower-case "not" was searched as a word; write NOT to leave a term out.', ALSO_WITHOUT],
+      ],
+      ['Why NOT?', 'Why AND NOT? OR Why AND "NOT"', [ALSO_WITHOUT]],
+      [
+        'Hawaiʻi?',
+        'Hawaiʻi? OR Hawaiʻi OR Hawaii OR "Hawai\'i" OR "Hawai’i" OR "Hawai i" OR Hawaii?',
+        [ALSO_WITHOUT],
+      ],
+      ['Lānaʻi?', expect.stringContaining('Lanai'), [ALSO_WITHOUT]],
+      ['self-assembly?', '"self-assembly"', [REMOVED]],
+      ['self–assembly?', '"self–assembly"', [REMOVED]],
+      ["Alzheimer's?", '"Alzheimer\'s" OR "Alzheimer’s" OR "Alzheimer s"', [REMOVED]],
+      ["Hawai'i?", '"Hawai\'i" OR "Hawaii" OR "Hawai’i" OR "Hawai i"', [REMOVED]],
+      ['U.S.?', '"U.S."', [REMOVED]],
+      ['TGF-β?', '"TGF-β"', [REMOVED]],
+      ['"dark matter"?', '"dark matter"', [REMOVED]],
+      ['“dark matter”?', '"dark matter"', [REMOVED]],
+      ['(dark matter)?', 'dark AND matter', [REMOVED]],
+      ['(("dark matter"?))', '"dark matter"', [REMOVED]],
+      [
+        '"dark matter"? gene?',
+        '"dark matter" AND gene? OR "dark matter" AND gene',
+        [REMOVED, ALSO_WITHOUT],
+      ],
+    ])('rewrites %s', (query, expectedSent, notices) => {
+      expect(rewriteQuery(query)).toMatchObject({ notices, ok: true, sent: expectedSent });
+    });
+
+    it.each([
+      ['wom?n', 'wom?n'],
+      ['?cean', '?cean'],
+      ['"dark matter"?foo', '"dark matter" AND ?foo'],
+      ['"hello (world)? there"', '"hello (world)? there"'],
+      ['coral NOT matter?', 'coral NOT matter?'],
+      ['matter? NOT matter', 'matter? NOT matter'],
+    ])('leaves %s unchanged with no trailing-? notice', (query, expectedSent) => {
+      expect(rewriteQuery(query)).toMatchObject({ notices: [], ok: true, sent: expectedSent });
+    });
+
+    it.each([
+      ['wom?n-owned', /punctuation/],
+      ['wom?n-owned?', /punctuation/],
+      ['nano-*?', /punctuation/],
+      ['"dark matter" ?', /on its own/],
+      ['(dark matter) ?', /on its own/],
+      ['coral ?', /on its own/],
+      ['"dark matter"?*', /on its own/],
+    ])('still refuses %s', (query, pattern) => {
+      expect(refusal(query).message).toMatch(pattern);
+    });
+
+    it('drops trailing-? fallback with the no-room notice when budget fills', () => {
+      const result = rewriteQuery('naïve café résumé rôle élan matter?');
+      expect(result).toMatchObject({
+        notices: ['There was no room to ask NSF for every spelling. Not searched: elan, matter.'],
+        ok: true,
+      });
+    });
+
+    it('drops trailing-? fallback at the 32-alternative cap without refusing', () => {
+      const query = `${words(31).join(' OR ')} OR matter?`;
+      expect(rewriteQuery(query)).toMatchObject({
+        notices: ['There was no room to ask NSF for every spelling. Not searched: matter.'],
+        ok: true,
+        sent: query,
+      });
+    });
   });
 
   it.each([

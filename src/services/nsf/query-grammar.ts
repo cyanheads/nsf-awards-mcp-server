@@ -10,6 +10,9 @@ import {
   isBareWord,
   otherSpellings,
   searchableText,
+  stripTrailingQuestions,
+  stripTypedTrailingQuestions,
+  withoutTrailingQuestion,
 } from './spellings.js';
 
 /** A piece of the query as NSF gets it, and as the caller typed it. */
@@ -76,6 +79,10 @@ const QUOTED_WILDCARD_NOTICE =
   'NSF ignores * and ? inside quotes, so "deep learn*" finds only the exact words deep learn. Write a word with a wildcard outside the quotes.';
 
 const AFTER_A_NUMBER = 'NSF drops a small digit that follows a number, so 10⁶ is searched as 10.';
+const TRAILING_QUESTION_FALLBACK_NOTICE =
+  'NSF reads ? as a one-letter wildcard, so a word ending in ? was also searched without it.';
+const TRAILING_QUESTION_REMOVED_NOTICE =
+  'NSF reads ? as a one-letter wildcard, so a trailing ? was removed.';
 
 /** Carries a refusal out of the recursive parser to {@link rewriteQuery}. */
 class Refusal extends Error {
@@ -90,26 +97,31 @@ class Refusal extends Error {
 export function rewriteQuery(query: string): QueryRewrite {
   try {
     if (query.length > MAX_QUERY_LENGTH) throw new Refusal(TOO_LONG);
-    const tokens = tokenize(query);
-    const alternatives = expand(parse(tokens), false);
+    const tokenized = tokenize(query);
+    const parsed = parse(tokenized.tokens);
+    const alternatives = expand(parsed.expression, false);
     const written = toNsfQuery(alternatives);
     if (written.matches.flat().every(findsNothing)) throw new Refusal(MISSING_TERM);
     const asWritten = emit(written);
     if (asWritten.length > MAX_QUERY_LENGTH) throw new Refusal(TOO_LONG);
-    const spelled = addSpellings(written);
+    const spelled = addSpellings(written, asWritten);
+    const strippedQuestionMark = tokenized.strippedQuestionMark || parsed.strippedQuestionMark;
     return {
       ok: true,
       asWritten,
       joinsTerms: written.matches.some((terms) => terms.length > 1),
       notices: [
         ...[...LOWER_CASE_OPERATORS]
-          .filter(([word]) => tokens.some(({ text }) => isLowerCaseOperator(text, word)))
+          .filter(([word]) => tokenized.tokens.some(({ text }) => isLowerCaseOperator(text, word)))
           .map(([, notice]) => notice),
-        ...(tokens.some(({ text }) => QUOTED_WILDCARD.test(text)) ? [QUOTED_WILDCARD_NOTICE] : []),
+        ...(tokenized.tokens.some(({ text }) => QUOTED_WILDCARD.test(text))
+          ? [QUOTED_WILDCARD_NOTICE]
+          : []),
         ...smallDigitNotices(written),
+        ...(strippedQuestionMark ? [TRAILING_QUESTION_REMOVED_NOTICE] : []),
         ...spelled.notices,
       ],
-      sent: emit(spelled.query),
+      sent: spelled.sent,
     };
   } catch (error) {
     if (error instanceof Refusal)
@@ -137,38 +149,69 @@ function smallDigitNotices({ leftOut, matches }: NsfQuery): string[] {
   ];
 }
 
-/** Phrases with their quotes, parentheses, and words. */
-function tokenize(query: string): Typed[] {
+/**
+ * Phrases with their quotes, parentheses, and words. Drops trailing `?` directly attached to a
+ * closing quote or parenthesis before whitespace is discarded, while leaving spaced `?` as a lone
+ * wildcard to be refused.
+ */
+function tokenize(query: string): { strippedQuestionMark: boolean; tokens: Typed[] } {
   const text = query.replace(/[“”„‟]/g, '"').replace(/[\s\\]+/g, ' ');
   if (text.split('"').length % 2 === 0)
     throw new Refusal('query has a double quote without its partner. Close or remove it.');
-  const tokens: string[] = text.match(/"[^"]*"|[()]|[^\s()"]+/g) ?? [];
-  return tokens.map((typed) => ({ text: searchableText(typed), typed }));
+  const tokens: Typed[] = [];
+  let strippedQuestionMark = false;
+  let prevToken = '';
+  let prevEnd = -1;
+  for (const match of text.matchAll(/"[^"]*"|[()]|[^\s()"]+/g)) {
+    const typed = match[0];
+    const start = match.index;
+    if (
+      start === prevEnd &&
+      (prevToken === ')' || prevToken.startsWith('"')) &&
+      /^\?+$/.test(typed)
+    ) {
+      strippedQuestionMark = true;
+      prevEnd = start + typed.length;
+      continue;
+    }
+    tokens.push({ text: searchableText(typed), typed });
+    prevToken = typed;
+    prevEnd = start + typed.length;
+  }
+  return { strippedQuestionMark, tokens };
 }
 
 /** Whether a term is only a fraction sign or the like: a number to Unicode, and no term to NSF. */
 const findsNothing = ({ text }: Typed) => !/[\p{L}\p{Nd}\p{Nl}]/u.test(text);
 
 /** The term to send for one token, or `undefined` for a token with nothing to search. */
-function toTerm({ text, typed }: Typed): Typed | undefined {
+function toTerm({ text, typed }: Typed): { strippedQuestionMark: boolean; term?: Typed } {
   if (/^[*?]+$/.test(typed))
     throw new Refusal(
       'query has a wildcard on its own. Attach * or ? to a word, as in climat*, or remove it.',
     );
-  if (!/[\p{L}\p{N}]/u.test(text)) return;
-  if (text.startsWith('"') || isBareWord(text)) return { text, typed };
+  if (!/[\p{L}\p{N}]/u.test(text)) return { strippedQuestionMark: false };
+  if (text.startsWith('"') || isBareWord(text))
+    return { strippedQuestionMark: false, term: { text, typed } };
   if (typed.startsWith('-'))
     throw new Refusal('query has a word that starts with a hyphen. To leave a word out, use NOT.');
-  if (/[*?]/.test(text))
+  const strippedQuestionMark = text.endsWith('?');
+  const cleanText = strippedQuestionMark ? stripTrailingQuestions(text) : text;
+  const cleanTyped = strippedQuestionMark ? stripTypedTrailingQuestions(typed) : typed;
+  if (/[*?]/.test(cleanText))
     throw new Refusal(
       'query has a wildcard in a word that also holds punctuation, which NSF splits apart. Use * and ? only in a word of letters and digits.',
     );
-  return { text: `"${text}"`, typed: `"${typed}"` };
+  return {
+    strippedQuestionMark,
+    term: { text: `"${cleanText}"`, typed: `"${cleanTyped}"` },
+  };
 }
 
 /** Recursive descent over `or := and ("OR" and)*`, `and := unary (("AND")? unary)*`. */
-function parse(tokens: Typed[]): Expression {
+function parse(tokens: Typed[]): { expression: Expression; strippedQuestionMark: boolean } {
   let position = 0;
+  let strippedQuestionMark = false;
   const next = () => tokens[position]?.text;
 
   const combine = (type: 'and' | 'or', operands: Expression[]): Expression => {
@@ -219,13 +262,14 @@ function parse(tokens: Typed[]): Expression {
       if (tokens[position++]?.text !== ')') throw new Refusal(UNBALANCED_PARENTHESIS);
       return group;
     }
-    const term = toTerm(token);
-    return term === undefined ? undefined : { type: 'term', term };
+    const converted = toTerm(token);
+    if (converted.strippedQuestionMark) strippedQuestionMark = true;
+    return converted.term === undefined ? undefined : { type: 'term', term: converted.term };
   };
 
   const expression = parseOr();
   if (position < tokens.length) throw new Refusal(UNBALANCED_PARENTHESIS);
-  return expression;
+  return { expression, strippedQuestionMark };
 }
 
 /** Disjunctive normal form, pushing NOT down to the terms. */
@@ -294,12 +338,17 @@ function toNsfQuery(alternatives: Alternative[]): NsfQuery {
  * term first. A spelling that the query leaves out is not searched, and one that it asks for is not
  * left out, so `resume NOT résumé` still finds awards.
  */
-function addSpellings(written: NsfQuery): { notices: string[]; query: NsfQuery } {
+function addSpellings(written: NsfQuery, asWritten: string): { notices: string[]; sent: string } {
   const { leftOut } = written;
   const searched = uniqueTerms(written.matches.flat());
   const notSearched: string[] = [];
   const notLeftOut: string[] = [];
-  const steps = [
+  const steps: {
+    fromTrailingQuestion?: ReadonlySet<string>;
+    missed: string[];
+    others: string[];
+    respell: (query: NsfQuery, text: string) => NsfQuery;
+  }[] = [
     ...leftOut.map((term) => ({
       missed: notLeftOut,
       others: otherSpellings(term.text, term.typed).filter(
@@ -310,28 +359,38 @@ function addSpellings(written: NsfQuery): { notices: string[]; query: NsfQuery }
         leftOut: uniqueTerms([...query.leftOut, { ...term, text }]),
       }),
     })),
-    ...searched.map((term) => ({
-      missed: notSearched,
-      others: otherSpellings(term.text, term.typed).filter(
-        (other) => !leftOut.some(({ text }) => asksFor(other, text)),
-      ),
-      respell: (query: NsfQuery, text: string) => ({
-        ...query,
-        matches: uniqueMatches([...query.matches, ...respelled(query.matches, term, text)]),
-      }),
-    })),
+    ...searched.map((term) => {
+      const allowed = (other: string) => !leftOut.some(({ text }) => asksFor(other, text));
+      const fallbacks = withoutTrailingQuestion(term.text, term.typed).filter(allowed);
+      const regular = otherSpellings(term.text, term.typed).filter(allowed);
+      return {
+        fromTrailingQuestion: fallbacks.length > 0 ? new Set(fallbacks) : undefined,
+        missed: notSearched,
+        others: unique([...fallbacks, ...regular]),
+        respell: (query: NsfQuery, text: string) => ({
+          ...query,
+          matches: uniqueMatches([...query.matches, ...respelled(query.matches, term, text)]),
+        }),
+      };
+    }),
   ];
 
   let query = written;
-  const most = Math.max(...steps.map(({ others }) => others.length));
+  let sent = asWritten;
+  let addedTrailingQuestionFallback = false;
+  const most = Math.max(0, ...steps.map(({ others }) => others.length));
   for (let rank = 0; rank < most; rank++)
-    for (const { missed, others, respell } of steps) {
+    for (const { fromTrailingQuestion, missed, others, respell } of steps) {
       const other = others[rank];
       if (other === undefined) continue;
       const longer = respell(query, other);
-      if (longer.matches.length <= MAX_ALTERNATIVES && emit(longer).length <= MAX_QUERY_LENGTH)
+      const nextSent = emit(longer);
+      if (longer.matches.length <= MAX_ALTERNATIVES && nextSent.length <= MAX_QUERY_LENGTH) {
+        if (fromTrailingQuestion?.has(other) && nextSent !== sent)
+          addedTrailingQuestionFallback = true;
         query = longer;
-      else missed.push(other);
+        sent = nextSent;
+      } else missed.push(other);
     }
 
   const missing = [
@@ -339,11 +398,13 @@ function addSpellings(written: NsfQuery): { notices: string[]; query: NsfQuery }
     notLeftOut.length > 0 && `Not left out: ${notLeftOut.join(', ')}.`,
   ].filter(Boolean);
   return {
-    notices:
-      missing.length > 0
+    notices: [
+      ...(addedTrailingQuestionFallback ? [TRAILING_QUESTION_FALLBACK_NOTICE] : []),
+      ...(missing.length > 0
         ? [`There was no room to ask NSF for every spelling. ${missing.join(' ')}`]
-        : [],
-    query,
+        : []),
+    ],
+    sent,
   };
 }
 

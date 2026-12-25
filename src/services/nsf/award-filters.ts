@@ -17,7 +17,13 @@ import type { OrganizationLevel, OrganizationList } from './organizations.js';
 import type { Program, ProgramResolution } from './programs.js';
 import { MAX_QUERY_LENGTH, rewriteQuery } from './query-grammar.js';
 import { AWARD_TYPES, FELLOWSHIP, STATES } from './reference-data.js';
-import { searchableText, straightApostrophes, unquoted } from './spellings.js';
+import {
+  plainDashes,
+  searchableText,
+  straightApostrophes,
+  unquoted,
+  withoutOkina,
+} from './spellings.js';
 
 const STATUSES = ['any', 'active', 'expired', 'terminated'] as const;
 
@@ -71,7 +77,7 @@ const flag = (description: string) =>
  */
 export const awardFilterShape = {
   query: optionalText(
-    'Words to find in the title or abstract. Words are joined with AND. Use "quoted phrases", * and ? wildcards, OR, NOT, and parentheses. Example: ("machine learning" OR "deep learning") climate. A word matches only as written: microb* finds microbe, microbes, and microbial. An accented word is also searched without its accents: El Niño finds El Nino, not the reverse. Names, places, and award numbers have their own inputs.',
+    'Words to find in the title or abstract. Words are joined with AND. Use "quoted phrases", * and ? wildcards, OR, NOT, and parentheses. Example: ("machine learning" OR "deep learning") climate. A word matches only as written: microb* finds microbe, microbes, and microbial. A trailing ? on a word is also searched without it, and after punctuation, quotes, or parentheses is removed. An accented word is also searched without its accents: El Niño finds El Nino, not the reverse. Names, places, and award numbers have their own inputs.',
   ),
   title_only: flag('Match query against titles only. Needs query.'),
   person_last_name: optionalText(
@@ -82,10 +88,10 @@ export const awardFilterShape = {
   ),
   include_co_pi: flag('Also match co-investigators when a person name is given. Default true.'),
   program_officer: optionalText(
-    'Full name of the NSF program officer. An accented name is searched only as typed, and NSF records most without accents.',
+    'Name of the NSF program officer; Last, First is normalized to First Last. A last name alone works and can match several officers. An accented name is searched only as typed, and NSF records most without accents.',
   ),
   awardee_name: optionalText(
-    'Organization that received the award, as a phrase from the name NSF records, such as University of California-Berkeley. Short names such as UC Berkeley and MIT find other organizations or none.',
+    "Organization that received the award, as a phrase from the name NSF records, such as University of California-Berkeley. A leading The is stripped and common official names that differ from NSF's filing are mapped; short names such as UC Berkeley and MIT find other organizations or none.",
   ),
   awardee_uei: optionalText(
     "Awardee's 12-character Unique Entity ID. Exact, unlike awardee_name, but many older awards have none.",
@@ -95,7 +101,7 @@ export const awardFilterShape = {
   ),
   awardee_states: textList("Two-letter codes of the awardee's state or territory. Any may match."),
   performance_site: optionalText(
-    'Institution where the work is done, as a phrase from the name NSF records, such as Oak Ridge National Laboratory. Never a city. Finds fellows at a host institution, which NSF gives for most who started in 2012 or later and almost none before. Awards from before 1976 have no site. Cannot be sent with performance_district.',
+    'Institution where the work is done, as a phrase from the name NSF records, such as Oak Ridge National Laboratory. A leading The is stripped. Never a city. Finds fellows at a host institution, which NSF gives for most who started in 2012 or later and almost none before. Awards from before 1976 have no site. Cannot be sent with performance_district.',
   ),
   performance_state: optionalText(
     "Two-letter code of the state where the work is done, which can differ from the awardee's state.",
@@ -163,11 +169,13 @@ export const AppliedFiltersSchema = z.object({
   ),
   include_co_pi: z.boolean().optional().describe('Whether co-investigators matched too.'),
   program_officer: appliedText('Program officer.'),
-  awardee_name: appliedText('Awardee phrase, without accents.'),
+  awardee_name: appliedText('Awardee phrase as sent to NSF, without accents.'),
   awardee_uei: appliedText('Awardee UEI.'),
   awardee_country: appliedText('Awardee country.'),
   awardee_states: z.array(z.string()).optional().describe('Awardee states.'),
-  performance_site: appliedText('Phrase for the institution where the work is done.'),
+  performance_site: appliedText(
+    'Phrase as sent to NSF for the institution where the work is done.',
+  ),
   performance_state: appliedText('State where the work is done.'),
   performance_district: appliedText('Congressional district where the work is done.'),
   directorate: appliedText('Directorate code.'),
@@ -267,6 +275,7 @@ export async function normalizeFilters(
           input,
           lookupNotices: [...organizations.notices, ...programs.notices],
           query,
+          siteAlternateName: officialAwardeeAlias(applied.performance_site),
         }),
         parameters: toParameters(applied),
       },
@@ -285,8 +294,8 @@ function checkValues(input: AwardFilterInput, query: string | undefined): Applie
     person_last_name: bareText('person_last_name', input.person_last_name),
     person_first_name: bareText('person_first_name', input.person_first_name),
     include_co_pi: input.person_last_name === undefined ? undefined : (input.include_co_pi ?? true),
-    program_officer: bareText('program_officer', input.program_officer),
-    awardee_name: withoutAccents(bareText('awardee_name', input.awardee_name)),
+    program_officer: programOfficerText(input.program_officer),
+    awardee_name: awardeeText(input.awardee_name),
     awardee_uei: matching(
       'awardee_uei',
       input.awardee_uei?.toUpperCase(),
@@ -295,7 +304,7 @@ function checkValues(input: AwardFilterInput, query: string | undefined): Applie
     ),
     awardee_country: country(bareText('awardee_country', input.awardee_country)),
     awardee_states: stateCodes('awardee_states', input.awardee_states),
-    performance_site: withoutAccents(bareText('performance_site', input.performance_site)),
+    performance_site: institutionText('performance_site', input.performance_site),
     performance_state:
       input.performance_state && stateCode('performance_state', input.performance_state),
     performance_district: district(input.performance_district),
@@ -442,21 +451,14 @@ function readQuery(query: string) {
   return rewrite;
 }
 
-/** Bare entries in the caller's order. A blank one stays, so that a message can count places. */
+/**
+ * Bare entries in the caller's order, in plain letters (NSF records no program name with accents).
+ * A blank one stays, so that a message can count places.
+ */
 function readPrograms(entries: string[] = []): string[] {
   return entries.map((entry, index) =>
-    entry.trim() === '' ? '' : withoutAccents(bareText(`Entry ${index + 1} of programs`, entry)),
+    entry.trim() === '' ? '' : plainLetters(bareText(`Entry ${index + 1} of programs`, entry)),
   );
-}
-
-/**
- * A name NSF records in plain letters. None of the awardees and programs seen has an accent, those
- * of other countries included.
- */
-function withoutAccents(name: string): string;
-function withoutAccents(name: string | undefined): string | undefined;
-function withoutAccents(name: string | undefined): string | undefined {
-  return name && plainLetters(name);
 }
 
 /** A name or an abbreviation in the characters NSF writes names in, without quotes. */
@@ -464,7 +466,82 @@ function bareText(name: string, value: string): string;
 function bareText(name: string, value: string | undefined): string | undefined;
 function bareText(name: string, value: string | undefined): string | undefined {
   if (value === undefined) return;
-  const text = straightApostrophes(searchableText(value));
+  return checkBareText(name, plainDashes(straightApostrophes(searchableText(value))));
+}
+
+/**
+ * Institutions starting with `The ` whose shorter name matches other awardees in NSF's database
+ * (e.g., `College of New Jersey` matches Ramapo and Stockton).
+ */
+const KEEP_LEADING_THE = new Set(['the college of new jersey']);
+
+/**
+ * Official institution names that differ from NSF's awardee filing name, keyed in lowercase after
+ * accent folding, dash/apostrophe normalization, and leading `The ` removal.
+ */
+const OFFICIAL_AWARDEE_NAMES = new Map<string, string>([
+  ['pennsylvania state university', 'Pennsylvania State Univ'],
+  ['university of colorado boulder', 'University of Colorado at Boulder'],
+  ['university of illinois urbana-champaign', 'University of Illinois at Urbana-Champaign'],
+  ['rochester institute of technology', 'Rochester Institute of Tech'],
+  ['stony brook university', 'SUNY at Stony Brook'],
+  ['georgia institute of technology', 'Georgia Tech Research Corporation'],
+  ['purdue university west lafayette', 'Purdue University'],
+  ['university of washington seattle', 'University of Washington'],
+]);
+
+/** Generational suffixes that follow a comma in a personal name rather than `Last, First`. */
+const GENERATIONAL_SUFFIX = /^(?:(?:jr|sr)\.?|ii|iii|iv|v)$/i;
+
+/**
+ * Drops a leading `The ` when meaningful text follows, except names whose shorter form mixes in
+ * other institutions.
+ */
+function withoutLeadingThe(name: string): string {
+  if (!/^the /i.test(name) || KEEP_LEADING_THE.has(name.toLowerCase())) return name;
+  const rest = name.slice(4);
+  return /[\p{L}\p{N}]/u.test(rest) ? rest : name;
+}
+
+/** NSF's awardee filing name for an official institution name, if it differs. */
+function officialAwardeeAlias(name: string | undefined): string | undefined {
+  return name === undefined ? undefined : OFFICIAL_AWARDEE_NAMES.get(name.toLowerCase());
+}
+
+/**
+ * An organization or site name in the plain characters NSF records: accents folded first so
+ * macrons next to an ʻokina become plain vowels before ʻokina removal, then straight apostrophes,
+ * ASCII hyphens, and leading `The ` removal.
+ */
+function institutionText(name: string, value: string | undefined): string | undefined {
+  if (value === undefined) return;
+  const plain = plainLetters(searchableText(value));
+  const checked = checkBareText(name, plainDashes(straightApostrophes(withoutOkina(plain))));
+  return withoutLeadingThe(checked);
+}
+
+/** An awardee phrase, mapping known official university names to NSF's filing form. */
+function awardeeText(value: string | undefined): string | undefined {
+  const name = institutionText('awardee_name', value);
+  return officialAwardeeAlias(name) ?? name;
+}
+
+/**
+ * A program officer name, flipping `Last, First` to `First Last` when there is one comma with
+ * text on both sides and no generational suffix after it.
+ */
+function programOfficerText(value: string | undefined): string | undefined {
+  const name = bareText('program_officer', value);
+  if (name === undefined) return;
+  const parts = name.split(',');
+  if (parts.length !== 2) return name;
+  const before = parts[0]?.trim() ?? '';
+  const after = parts[1]?.trim() ?? '';
+  if (!before || !after || GENERATIONAL_SUFFIX.test(after)) return name;
+  return `${after} ${before}`;
+}
+
+function checkBareText(name: string, text: string): string {
   if (hasContacts(text))
     throw new Refusal(
       `${name} holds an email address or phone number, which this server does not search for.`,
