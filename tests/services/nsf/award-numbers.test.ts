@@ -5,7 +5,7 @@
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { readAwardNumbers } from '@/services/nsf/award-numbers.js';
+import { isAwardNumbers, readAwardNumbers } from '@/services/nsf/award-numbers.js';
 import { growth } from '../../helpers/count-steps.js';
 
 const PAGE = 'https://www.nsf.gov/awardsearch/show-award/?AWD_ID=';
@@ -51,7 +51,64 @@ describe('one number', () => {
   ])('is read out of %j without a doubt', (entry) => {
     expect(readAwardNumbers(entry)).toMatchObject([{ number: '1420634' }]);
     expect(doubtsIn(entry)).toEqual([]);
+    expect(isAwardNumbers(entry)).toBe(true);
   });
+
+  it.each([
+    ['IRI9411306', '9411306'],
+    ['NCR9527163', '9527163'],
+    ['NSF Cooperative Agreement IRI-9411306', '9411306'],
+    ['IRI-9411306', '9411306'],
+    ['NCR-9527163', '9527163'],
+    ['ANIR-9810444', '9810444'],
+  ])('reads closed-division entry %j as %s without a doubt', (entry, number) => {
+    expect(readAwardNumbers(entry)).toMatchObject([{ number }]);
+    expect(doubtsIn(entry)).toEqual([]);
+    expect(isAwardNumbers(entry)).toBe(true);
+  });
+
+  const CLOSED_DIVISIONS = [
+    'ANIR',
+    'ASC',
+    'BNS',
+    'CDA',
+    'DCB',
+    'DCR',
+    'DDM',
+    'DMC',
+    'DPP',
+    'GER',
+    'IRI',
+    'MCS',
+    'MDR',
+    'MIP',
+    'MSS',
+    'NCR',
+    'PCM',
+  ] as const;
+
+  it.each(CLOSED_DIVISIONS)(
+    'reads closed division prefix %s in joined, hyphenated, spaced, YY-NNNNN, and labeled forms without doubt',
+    (prefix) => {
+      for (const entry of [
+        `${prefix}9411306`,
+        `${prefix.toLowerCase()}9411306`,
+        `${prefix}-9411306`,
+        `${prefix}\u20139411306`,
+        `${prefix} 9411306`,
+        `${prefix} 94-11306`,
+        `NSF Cooperative Agreement ${prefix}-9411306`,
+      ]) {
+        expect(readAwardNumbers(entry), entry).toEqual([{ letters: [prefix], number: '9411306' }]);
+        expect(isAwardNumbers(entry), entry).toBe(true);
+      }
+      // A 6-digit number with a closed-division prefix is still doubtful because it is short.
+      expect(readAwardNumbers(`${prefix}923988`)).toEqual([
+        { doubtful: `${prefix}923988`, letters: [prefix], number: '0923988' },
+      ]);
+      expect(isAwardNumbers(`${prefix}923988`)).toBe(false);
+    },
+  );
 
   it.each([
     ['DMS-09-06392', '0906392'],
@@ -168,6 +225,8 @@ describe('an entry with something unexplained', () => {
     'PMC4146673',
     'BIO2012-31695',
     'NIH Grant 1420634',
+    'R01-CA-2400001-02',
+    'ESRC9979830',
     'NIH-GM-1420634',
     'NSF/coral 1420634',
     // A footnote mark is not a digit of the number.
@@ -259,7 +318,7 @@ describe('a doubtful reading', () => {
     ['Coral  2014279.', '2014279', 'Coral 2014279'],
     ['MR - 0723032', '0723032', 'MR - 0723032'],
     ['ABI #1660000', '1660000', 'ABI #1660000'],
-    ['ANIR 99-79830', '9979830', 'ANIR 99-79830'],
+    ['ESRC 99-79830', '9979830', 'ESRC 99-79830'],
     ['BSF-64E5091', '64E5091', 'BSF-64E5091'],
   ])("is one after letters that are not NSF's: %j", (entry, number, doubtful) => {
     expect(readAwardNumbers(entry)).toMatchObject([{ doubtful, number }]);
@@ -270,6 +329,16 @@ describe('a doubtful reading', () => {
     expect(doubtsIn('Grant OPP1114791')).toEqual(['OPP1114791']);
     expect(doubtsIn('OPP-1637708')).toEqual([]);
     expect(doubtsIn('OPP 1637708')).toEqual([]);
+  });
+
+  it('reads closed divisions in combination with current divisions and labels in one entry', () => {
+    const entry = 'IRI9411306, DMR-1420634 and NSF Cooperative Agreement NCR-9527163';
+    expect(readAwardNumbers(entry)).toEqual([
+      { letters: ['IRI'], number: '9411306' },
+      { letters: ['DMR'], number: '1420634' },
+      { letters: ['NCR'], number: '9527163' },
+    ]);
+    expect(isAwardNumbers(entry)).toBe(true);
   });
 
   it('is told apart from the sure ones in the same entry', () => {
