@@ -8,10 +8,11 @@ import { describe, expect, it } from 'vitest';
 import {
   type BreakdownScope,
   type Group,
+  isCollaborativeTitle,
   summarize,
   totaledRows,
 } from '@/services/cohort/breakdowns.js';
-import { type RawAward, rawAward, rawFellow } from '../../helpers/award-rows.js';
+import { type RawAward, rawAward, rawFellow, rawHistorical } from '../../helpers/award-rows.js';
 import { cohortRow } from '../../helpers/cohort-rows.js';
 
 function breakDown(raws: RawAward[], scope: Partial<BreakdownScope> = {}) {
@@ -174,6 +175,73 @@ describe('a small set', () => {
   });
 });
 
+describe('float32 rounding tolerance in fiscal-year and whole-life totals', () => {
+  const LARGE_FY2025: RawAward[] = [
+    rawAward({
+      id: '1647375',
+      fundsObligated: [
+        'FY 2016 = $12,385,000.00',
+        'FY 2017 = $44,941,328.00',
+        'FY 2018 = $38,550,000.00',
+        'FY 2019 = $45,210,000.00',
+        'FY 2020 = $41,268,500.00',
+        'FY 2021 = $48,680,000.00',
+        'FY 2022 = $50,627,000.00',
+        'FY 2023 = $53,113,656.00',
+        'FY 2024 = $59,035,864.00',
+        'FY 2025 = $54,760,000.00',
+        'FY 2026 = $48,430,000.00',
+      ],
+      fundsObligatedAmt: '497001344',
+    }),
+    rawAward({
+      id: '1647378',
+      fundsObligated: [
+        'FY 2016 = $426,592.00',
+        'FY 2017 = $31,672,862.00',
+        'FY 2018 = $39,960,000.00',
+        'FY 2019 = $41,152,500.00',
+        'FY 2020 = $34,481,792.00',
+        'FY 2021 = $36,020,000.00',
+        'FY 2022 = $36,149,936.00',
+        'FY 2023 = $54,698,032.00',
+        'FY 2024 = $50,167,560.00',
+        'FY 2025 = $54,087,272.00',
+        'FY 2026 = $55,302,884.00',
+      ],
+      fundsObligatedAmt: '434119424',
+    }),
+    rawAward({
+      id: '2334267',
+      fundsObligated: [
+        'FY 2023 = $3,000,000.00',
+        'FY 2024 = $8,661,255.00',
+        'FY 2025 = $7,000,000.00',
+        'FY 2026 = $21,202,812.00',
+      ],
+      fundsObligatedAmt: '39864064',
+    }),
+    // True mismatch (+$13,708) stays unsplit.
+    rawAward({
+      id: '2334508',
+      fundsObligated: ['FY 2025 = $113,708.00'],
+      fundsObligatedAmt: '100000',
+    }),
+  ];
+
+  it('includes large float32-rounded awards in fiscal_year totals and keeps true mismatches unsplit', () => {
+    const fy2025 = breakDown(LARGE_FY2025, { fiscalYear: 2025 });
+    expect(fy2025.awardsTotaled).toBe(3);
+    expect(fy2025.cents).toBe((54_760_000 + 54_087_272 + 7_000_000) * 100);
+    expect(fy2025.unsplit).toEqual({ awardCount: 1, cents: 10_000_000 });
+
+    const wholeLife = breakDown(LARGE_FY2025);
+    const byYearSum = wholeLife.byObligationYear.reduce((sum, { cents }) => sum + cents, 0);
+    expect(wholeLife.unallocatedCents).toBe(10_000_000);
+    expect(byYearSum + (wholeLife.unallocatedCents ?? 0)).toBe(wholeLife.cents);
+  });
+});
+
 describe('no awards', () => {
   it('total zero, and have no median', () => {
     const result = breakDown([]);
@@ -181,6 +249,7 @@ describe('no awards', () => {
       awardsTotaled: 0,
       cents: 0,
       coFunded: { awardCount: 0, cents: 0 },
+      collaborativeAwards: 0,
       terminated: { awardCount: 0, cents: 0 },
       unallocatedCents: 0,
       undatedCount: 0,
@@ -855,4 +924,400 @@ describe('the largest awards', () => {
     const raws = [rawAward({ id: '2400001' }), rawFellow({ id: '2400002' })];
     expect(idsOf(raws, { leavesOutPeople: true })).toEqual(['2400001']);
   });
+});
+
+describe('awardees without a UEI', () => {
+  it('join a UEI row matching name and state when countries do not conflict, leaving other states apart', () => {
+    const awards = [
+      rawAward({
+        ...worth(219_109),
+        awardeeCountryCode: 'US',
+        awardeeName: 'Augustana College',
+        awardeeStateCode: 'IL',
+        id: '0229698',
+        ueiNumber: 'M49LL3GGY7B5',
+      }),
+      rawHistorical({
+        awardeeName: 'Augustana College',
+        awardeeStateCode: 'IL',
+        fundsObligatedAmt: '9000',
+        id: '6008505',
+      }),
+      rawHistorical({
+        awardeeName: 'AUGUSTANA COLLEGE',
+        awardeeStateCode: 'IL',
+        fundsObligatedAmt: '1000',
+        id: '6008506',
+      }),
+      rawHistorical({
+        awardeeName: 'Augustana College',
+        awardeeStateCode: 'SD',
+        fundsObligatedAmt: '47300',
+        id: '6324124',
+      }),
+    ];
+    for (const order of [awards, awards.toReversed()]) {
+      const result = breakDown(order);
+      expect(result.byAwardee).toEqual([
+        { awardCount: 3, cents: 22_910_900, key: 'M49LL3GGY7B5', label: 'Augustana College' },
+        { awardCount: 1, cents: 4_730_000, key: 'Augustana College', label: undefined },
+      ]);
+    }
+  });
+
+  it('join any historical name carried by a UEI in the totaled set, keeping the newest UEI label', () => {
+    const awards = [
+      rawAward({
+        ...worth(500),
+        awardeeName: 'Cornell University',
+        awardeeStateCode: 'NY',
+        date: '05/01/2020',
+        id: '2000001',
+        ueiNumber: 'G56PUALJ3KT5',
+      }),
+      rawAward({
+        ...worth(300),
+        awardeeName: 'Cornell Univ - State: AWDS MADE PRIOR MAY 2010',
+        awardeeStateCode: 'NY',
+        date: '04/01/2008',
+        id: '0800001',
+        ueiNumber: 'G56PUALJ3KT5',
+      }),
+      rawHistorical({
+        awardeeName: 'Cornell Univ - State: AWDS MADE PRIOR MAY 2010',
+        awardeeStateCode: 'NY',
+        fundsObligatedAmt: '100',
+        id: '6000001',
+      }),
+    ];
+    for (const order of [awards, awards.toReversed()]) {
+      expect(breakDown(order).byAwardee).toEqual([
+        { awardCount: 3, cents: 90_000, key: 'G56PUALJ3KT5', label: 'Cornell University' },
+      ]);
+    }
+  });
+
+  it('join when the UEI side lacks a country and the no-UEI award carries one', () => {
+    const awards = [
+      rawAward({
+        ...worth(500),
+        awardeeCountryCode: '',
+        awardeeName: 'Augustana College',
+        awardeeStateCode: 'IL',
+        id: '2000001',
+        ueiNumber: 'M49LL3GGY7B5',
+      }),
+      rawAward({
+        ...worth(200),
+        awardeeCountryCode: 'US',
+        awardeeName: 'Augustana College',
+        awardeeStateCode: 'IL',
+        id: '2000002',
+        ueiNumber: '',
+      }),
+    ];
+    expect(breakDown(awards).byAwardee).toEqual([
+      { awardCount: 2, cents: 70_000, key: 'M49LL3GGY7B5', label: 'Augustana College' },
+    ]);
+  });
+
+  it('stay in their name row when state is missing, countries conflict, or two UEIs share name and state', () => {
+    const missingState = breakDown([
+      rawAward({
+        ...worth(500),
+        awardeeName: 'System Office',
+        awardeeStateCode: 'MD',
+        id: '2000001',
+        ueiNumber: 'ABCDEFGHJKL1',
+      }),
+      rawHistorical({
+        awardeeName: 'System Office',
+        awardeeStateCode: '',
+        fundsObligatedAmt: '100',
+        id: '67P6768',
+      }),
+    ]);
+    expect(figuresOf(missingState.byAwardee)).toEqual([
+      ['ABCDEFGHJKL1', 1, 50_000],
+      ['System Office', 1, 10_000],
+    ]);
+
+    const conflictingCountry = breakDown([
+      rawAward({
+        ...worth(500),
+        awardeeCountryCode: 'US',
+        awardeeName: 'Border College',
+        awardeeStateCode: 'WA',
+        id: '2000001',
+        ueiNumber: 'ABCDEFGHJKL1',
+      }),
+      rawAward({
+        ...worth(100),
+        awardeeCountryCode: 'CA',
+        awardeeName: 'Border College',
+        awardeeStateCode: 'WA',
+        id: '2000002',
+        ueiNumber: '',
+      }),
+    ]);
+    expect(figuresOf(conflictingCountry.byAwardee)).toEqual([
+      ['ABCDEFGHJKL1', 1, 50_000],
+      ['Border College', 1, 10_000],
+    ]);
+
+    const ambiguousUei = breakDown([
+      rawAward({
+        ...worth(500),
+        awardeeName: 'Shared Name University',
+        awardeeStateCode: 'CA',
+        id: '2000001',
+        ueiNumber: 'ABCDEFGHJKL1',
+      }),
+      rawAward({
+        ...worth(400),
+        awardeeName: 'Shared Name University',
+        awardeeStateCode: 'CA',
+        id: '2000002',
+        ueiNumber: 'ABCDEFGHJKL3',
+      }),
+      rawHistorical({
+        awardeeName: 'Shared Name University',
+        awardeeStateCode: 'CA',
+        fundsObligatedAmt: '100',
+        id: '6000001',
+      }),
+    ]);
+    expect(figuresOf(ambiguousUei.byAwardee)).toEqual([
+      ['ABCDEFGHJKL1', 1, 50_000],
+      ['ABCDEFGHJKL3', 1, 40_000],
+      ['Shared Name University', 1, 10_000],
+    ]);
+  });
+
+  it('only index UEIs in totaledRows (excluding other fiscal years and unreadable awards) and never join people', () => {
+    const byYear = breakDown(
+      [
+        rawAward({
+          awardeeName: 'Augustana College',
+          awardeeStateCode: 'IL',
+          fundsObligated: ['FY 2024 = $500.00'],
+          fundsObligatedAmt: '500',
+          id: '2000001',
+          ueiNumber: 'M49LL3GGY7B5',
+        }),
+        rawAward({
+          ...worth(200),
+          awardeeName: 'Augustana College',
+          awardeeStateCode: 'IL',
+          id: '2000002',
+          ueiNumber: '',
+        }),
+      ],
+      { fiscalYear: 2025 },
+    );
+    expect(figuresOf(byYear.byAwardee)).toEqual([['Augustana College', 1, 20_000]]);
+
+    const unreadableUei = breakDown([
+      rawAward({
+        awardeeName: 'Augustana College',
+        awardeeStateCode: 'IL',
+        fundsObligatedAmt: 'pending',
+        id: '2000001',
+        ueiNumber: 'M49LL3GGY7B5',
+      }),
+      rawHistorical({
+        awardeeName: 'Augustana College',
+        awardeeStateCode: 'IL',
+        fundsObligatedAmt: '200',
+        id: '6008505',
+      }),
+    ]);
+    expect(figuresOf(unreadableUei.byAwardee)).toEqual([['Augustana College', 1, 20_000]]);
+
+    const personRow = breakDown([
+      rawAward({
+        ...worth(500),
+        awardeeName: 'Marisol Vantongeren',
+        awardeeStateCode: 'VT',
+        id: '2000001',
+        ueiNumber: 'ABCDEFGHJKL1',
+      }),
+      rawFellow({ ...worth(200), id: '2000002' }),
+    ]);
+    expect(figuresOf(personRow.byAwardee)).toEqual([
+      ['ABCDEFGHJKL1', 1, 50_000],
+      ['individuals', 1, 20_000],
+    ]);
+  });
+});
+
+describe('collaborative awards', () => {
+  it('count totaled awards carrying a collaborative marker, respecting fiscal_year, people, and unreadable rows', () => {
+    const awards = [
+      rawAward({
+        ...worth(500),
+        id: '2400001',
+        title: 'Collaborative Research: Pilot Hydrologic Measurement Facility',
+      }),
+      rawAward({
+        ...worth(400),
+        id: '2400002',
+        title: 'CRCNS US-German Collaborative Research Proposal: Neural mechanisms',
+      }),
+      rawAward({
+        fundsObligated: ['FY 2024 = $300.00'],
+        fundsObligatedAmt: '300',
+        id: '2400003',
+        title: 'Collaborative Project: Kentucky Information Technology Center',
+      }),
+      rawAward({
+        fundsObligatedAmt: 'pending',
+        id: '2400004',
+        title: 'Collaborative Research: Unreadable Money',
+      }),
+      rawFellow({
+        ...worth(200),
+        id: '2400005',
+        title: 'Collaborative Research: Individual Award',
+      }),
+      rawAward({
+        ...worth(100),
+        id: '2400006',
+        title: 'CAREER: Foundations of Collaborative Machine Learning',
+      }),
+    ];
+    expect(breakDown(awards).collaborativeAwards).toBe(4);
+    expect(breakDown(awards, { fiscalYear: 2025 }).collaborativeAwards).toBe(3);
+    expect(breakDown(awards, { fiscalYear: 2025, leavesOutPeople: true }).collaborativeAwards).toBe(
+      2,
+    );
+    expect(breakDown([]).collaborativeAwards).toBe(0);
+  });
+
+  it.each([
+    'Collaborative Research: Studying Science Curiosity',
+    'COLLABORATIVE RESEARCH: Uppercase Title',
+    'Collaborative Research : Spaced Colon',
+    'Collaborative Research - Linear Algebra in New Environments (LINE)',
+    'Collaborative Research-Unspaced Hyphen',
+    'Collaborative Research – En Dash',
+    'Collaborative Research — Em Dash',
+    'Collaborative Proposal: Efficient Computer Algebra Techniques',
+    'Collaborative Proposal - Reforming Physics: Algebra-based Physics',
+    'Collaborative Project: Kentucky Information Technology Center',
+    'ITR/IM+AP(GEO)Collaborative Project-Creation of a Geospatial Data System',
+    'Collaborative Research Proposal: Pilot Hydrologic Measurement Facility',
+    'CRCNS US-German Collaborative Research Proposal: Neural mechanisms',
+    'Collaborative Research Project: Multi-site Study',
+    'Collaborative Research Project - Multi-site Study',
+    'D-ISN/Collaborative Research: Mitigating the Harm of Fentanyl',
+    'IntBIO Collaborative Research: Assessing drivers',
+    '"Collaborative Research: Quoted Title"',
+    'Collaborative: Shared Facility',
+    'Collaborative : Spaced Colon Bare',
+    'Collaborative – En Dash Bare',
+    'Collaborative–Unspaced En Dash Bare',
+    'Collaborative — Em Dash Bare',
+    'Collaborative - Spaced Hyphen Bare',
+    'Prefix: Collaborative - Trailing Hyphen',
+    'Collaborative -',
+  ])('matches collaborative title marker %j', (title) => {
+    expect(isCollaborativeTitle(title)).toBe(true);
+  });
+
+  it.each([
+    undefined,
+    '',
+    'Coral reef recovery after bleaching',
+    'CAREER: Foundations of Collaborative Machine Learning',
+    'Research Infrastructure: CC* Data Storage: Rice Collaborative Object Store',
+    'NSF INCLUDES Collaborative Change Consortia: Association of Collaborative Communities',
+    'A Collaborative-Learning Framework',
+    'Collaborative-Filtering Systems',
+    'Collaborative- Research',
+    'Collaborative -Research',
+    'Collaborative\u2011Learning Framework',
+    'Noncollaborative Research: Something',
+    'ALG: ICollaborative Research: Typo Prefix',
+    'CICI:TCR: Enhancing Security and Privacy of Community Cyberinfrastructures for Collaborative Research',
+    'Project Incubation: Training Undergraduates in Collaborative Research Ethics',
+    'U.S.-Brazil Collaborative Research in Commutative Algebra',
+  ])('does not match non-marker title %j', (title) => {
+    expect(isCollaborativeTitle(title)).toBe(false);
+  });
+
+  it('runs in linear thread-CPU time across 64x growth on worst-case shapes', () => {
+    const BASE = 5_000;
+    const MAX = 320_000;
+    const PAIRS = 5;
+    const cpuUs = () => {
+      const usage = process.threadCpuUsage();
+      return usage.user + usage.system;
+    };
+    const timePerCall = (input: string, reps: number) => {
+      const start = cpuUs();
+      for (let i = 0; i < reps; i += 1) isCollaborativeTitle(input);
+      return (cpuUs() - start) / reps;
+    };
+
+    const shapes: ReadonlyArray<{
+      baseReps: number;
+      build: (length: number) => string;
+      name: string;
+    }> = [
+      {
+        name: 'repeated Collaborative openers',
+        baseReps: 120,
+        build: (n) => `${'Collaborative '.repeat(Math.ceil(n / 14)).slice(0, n)}x`,
+      },
+      {
+        name: 'repeated Collaborative Research openers',
+        baseReps: 120,
+        build: (n) => `${'Collaborative Research '.repeat(Math.ceil(n / 23)).slice(0, n)}x`,
+      },
+      {
+        name: 'long whitespace after Collaborative Research',
+        baseReps: 80,
+        build: (n) =>
+          `Collaborative ${' '.repeat(Math.floor(n / 2))}Research${' '.repeat(Math.floor(n / 2))}x`,
+      },
+      {
+        name: 'section newline shape',
+        baseReps: 2_000,
+        build: (n) => `${'§1 x'.repeat(Math.ceil(n / 4)).slice(0, n)}\ny`,
+      },
+      {
+        name: 'spaces CRLF shape',
+        baseReps: 2_000,
+        build: (n) => '  \r\n'.repeat(Math.ceil(n / 4)).slice(0, n),
+      },
+    ];
+
+    for (const { baseReps, build, name } of shapes) {
+      const baseInput = build(BASE);
+      expect(isCollaborativeTitle(baseInput), name).toBe(false);
+      // Warm up JIT / regex compilation before timing.
+      for (let i = 0; i < 5; i += 1) isCollaborativeTitle(baseInput);
+
+      let fullSpanRatio = Number.POSITIVE_INFINITY;
+      for (let size = BASE * 2; size <= MAX; size *= 2) {
+        const factor = size / BASE;
+        const largeInput = build(size);
+        expect(isCollaborativeTitle(largeInput), `${name} @ ${size}`).toBe(false);
+        const largeReps = Math.max(4, Math.floor(baseReps / factor));
+
+        let minRatio = Number.POSITIVE_INFINITY;
+        for (let trial = 0; trial < PAIRS; trial += 1) {
+          const baseUs = timePerCall(baseInput, baseReps);
+          const largeUs = timePerCall(largeInput, largeReps);
+          const ratio = largeUs / Math.max(baseUs, 0.05);
+          if (ratio < minRatio) minRatio = ratio;
+        }
+        // Bound per-size growth well below quadratic (factor^2) while allowing normal jitter.
+        expect(minRatio, `${name} @ ${size} (${factor}x)`).toBeLessThan(Math.max(factor * 4, 16));
+        if (size === MAX) fullSpanRatio = minRatio;
+      }
+      expect(fullSpanRatio, `${name} full 64x span`).toBeLessThan(256);
+    }
+  }, 0);
 });

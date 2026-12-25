@@ -63,7 +63,7 @@ export function finishedNotices(cohort: Cohort, breakdowns: Breakdowns): Notices
       fiscalYear !== undefined &&
         'fiscal_year keeps only awards that can have money in that year; leave it out to look for others.',
     ];
-  const { coFunded, undatedCount, unreadable } = breakdowns;
+  const { coFunded, collaborativeAwards, undatedCount, unreadable } = breakdowns;
   return [
     ...(fiscalYear === undefined
       ? []
@@ -75,6 +75,8 @@ export function finishedNotices(cohort: Cohort, breakdowns: Breakdowns): Notices
     datesNotice(applied),
     coFunded.awardCount > 0 &&
       `${count(coFunded.awardCount)} of these awards (${compactDollars(coFunded.cents / 100)}) ${coFunded.awardCount === 1 ? 'is' : 'are'} managed by another program and only co-funded by ${isOneProgram(applied) ? 'this one' : 'the ones in programs'}; by_program shows them.`,
+    collaborativeAwards > 0 &&
+      `${collaborativeAwards === 1 ? '1 award carries' : `${count(collaborativeAwards)} awards carry`} a collaborative title. NSF funds each institution on a collaborative project as a separate award, so projects are fewer than awards; dollars are not counted twice.`,
     undatedCount > 0 && `${awards(undatedCount)} missing from by_award_year, having no award date.`,
     cohort.isOffCount &&
       `NSF's list changed or its count was off while this was read: ${count(shown.awardsRead)} of ${count(shown.total)} awards were read.`,

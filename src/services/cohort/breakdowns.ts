@@ -60,6 +60,8 @@ export interface Breakdowns {
   cents: number;
   /** Awards that only list a program asked for, while another one manages them. */
   coFunded: { awardCount: number; cents: number };
+  /** Totaled awards whose title carries an NSF collaborative-project marker. */
+  collaborativeAwards: number;
   /** The largest of the awards behind the figures, the largest first: {@link MOST_RANKED} at most. */
   largest: RankedAward[];
   /** Awards to people that were dropped before anything was counted. */
@@ -127,6 +129,7 @@ export function summarize(rows: Iterable<CohortRow>, scope: BreakdownScope): Bre
   );
 
   const programNames = namesOfPrograms(awards);
+  const ueiIndex = indexAwardeeUeis(awards);
   const dated = awards.flatMap(({ awardDate, cents }) =>
     awardDate ? [{ cents, fiscalYear: fiscalYearOf(awardDate) }] : [],
   );
@@ -134,11 +137,12 @@ export function summarize(rows: Iterable<CohortRow>, scope: BreakdownScope): Bre
 
   return {
     awardsTotaled: awards.length,
-    byAwardee: groupBy(awards, ({ awardee }) =>
-      awardee.kind === 'person'
-        ? { key: 'individuals', label: 'Awards to individuals' }
-        : { key: awardee.uei ?? awardee.name, label: awardee.uei && awardee.name },
-    ),
+    byAwardee: groupBy(awards, (award) => {
+      const { awardee } = award;
+      if (awardee.kind === 'person') return { key: 'individuals', label: 'Awards to individuals' };
+      if (awardee.uei) return { key: awardee.uei, label: awardee.name };
+      return { key: joinAwardeeUei(award, ueiIndex) ?? awardee.name };
+    }),
     byAwardType: groupBy(awards, ({ awardType }) => ({ key: awardType })),
     byAwardYear: byYear(dated),
     byDirectorate: groupBy(awards, ({ directorate: { code, name } }) => ({
@@ -160,6 +164,7 @@ export function summarize(rows: Iterable<CohortRow>, scope: BreakdownScope): Bre
             ({ managingProgram }) => managingProgram && !scope.programs.has(managingProgram),
           ),
     ),
+    collaborativeAwards: awards.filter(({ title }) => isCollaborativeTitle(title)).length,
     largest: awards
       .toSorted((a, b) => b.cents - a.cents || compare(a.id, b.id))
       .slice(0, MOST_RANKED)
@@ -274,6 +279,72 @@ function medianOf(amounts: number[]): number | undefined {
 /** Federal fiscal year 2025 runs from 2024-10-01 to 2025-09-30. */
 export function fiscalYearOf(isoDate: string): number {
   return Number(isoDate.slice(0, 4)) + (Number(isoDate.slice(5, 7)) >= 10 ? 1 : 0);
+}
+
+/**
+ * NSF marks each institutional award of a collaborative project in its title, usually as
+ * `Collaborative Research:`, `Collaborative Proposal:`, or `Collaborative Project:`, sometimes
+ * after a program prefix or before a dash instead of a colon. Bare `Collaborative` requires a
+ * colon, an en/em dash, or a spaced hyphen so hyphenated adjectives like `Collaborative-Learning`
+ * do not count.
+ */
+const COLLABORATIVE_TITLE =
+  /\bcollaborative(?:\s+(?:research(?:\s+(?:proposal|project))?|proposal|project)\s*[:\p{Pd}]|\s*[:–—]|\s+-(?:\s|$))/iu;
+
+/** Whether an award title carries an NSF collaborative-project marker. */
+export function isCollaborativeTitle(title: string | undefined): boolean {
+  return title !== undefined && COLLABORATIVE_TITLE.test(title);
+}
+
+interface AwardeeUeiIndex {
+  /** Distinct non-empty countries seen on totaled awards of each UEI. */
+  countriesByUei: Map<string, Set<string>>;
+  /** Distinct UEIs carrying each `(name.toLowerCase(), state)` in `totaledRows`. */
+  ueisByStateAndName: Map<string, Map<string, Set<string>>>;
+}
+
+function getOrInit<K, V>(map: Map<K, V>, key: K, init: () => V): V {
+  let value = map.get(key);
+  if (value === undefined) {
+    value = init();
+    map.set(key, value);
+  }
+  return value;
+}
+
+/**
+ * Indexes every `(name.toLowerCase(), state)` and country carried by UEI-bearing organizations in
+ * the totaled set, so an award without a UEI joins a UEI row only when it matches one UEI without
+ * conflicting countries.
+ */
+function indexAwardeeUeis(
+  awards: Pick<CohortRow, 'awardee' | 'country' | 'state'>[],
+): AwardeeUeiIndex {
+  const countriesByUei = new Map<string, Set<string>>();
+  const ueisByStateAndName = new Map<string, Map<string, Set<string>>>();
+  for (const { awardee, country, state } of awards) {
+    if (awardee.kind !== 'organization' || !awardee.uei) continue;
+    if (country) getOrInit(countriesByUei, awardee.uei, () => new Set()).add(country);
+    if (!state || !awardee.name) continue;
+    const byName = getOrInit(ueisByStateAndName, state, () => new Map());
+    getOrInit(byName, awardee.name.toLowerCase(), () => new Set()).add(awardee.uei);
+  }
+  return { countriesByUei, ueisByStateAndName };
+}
+
+/** The UEI a no-UEI organization award joins, or `undefined` when it must keep its name row. */
+function joinAwardeeUei(
+  { awardee, country, state }: Pick<CohortRow, 'awardee' | 'country' | 'state'>,
+  { countriesByUei, ueisByStateAndName }: AwardeeUeiIndex,
+): string | undefined {
+  if (!state || !awardee.name) return;
+  const ueis = ueisByStateAndName.get(state)?.get(awardee.name.toLowerCase());
+  if (ueis?.size !== 1) return;
+  const [uei] = ueis;
+  if (uei === undefined) return;
+  const ueiCountries = countriesByUei.get(uei);
+  if (country && ueiCountries && (ueiCountries.size > 1 || !ueiCountries.has(country))) return;
+  return uei;
 }
 
 /** By code unit, so the order doesn't depend on the locale of the machine. */

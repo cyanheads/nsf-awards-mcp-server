@@ -7,6 +7,7 @@
 import fc from 'fast-check';
 import { expect, it } from 'vitest';
 import { type Breakdowns, summarize } from '@/services/cohort/breakdowns.js';
+import { rawAward } from '../../helpers/award-rows.js';
 import { cohortRow, knownAwards } from '../../helpers/cohort-rows.js';
 
 const SEED = 20_261_222;
@@ -42,6 +43,8 @@ it('totals are those of the awards, and every list adds up to them', () => {
 
       expect(result.cents).toBe(total);
       expect(result.awardsTotaled).toBe(readable.length);
+      expect(result.collaborativeAwards).toBeGreaterThanOrEqual(0);
+      expect(result.collaborativeAwards).toBeLessThanOrEqual(readable.length);
       expect(result.unallocatedCents).toBe(total - splitCents);
       expect(add(result.byObligationYear)).toBe(splitCents);
       expect(result.unreadable).toHaveLength(awards.length - readable.length);
@@ -136,5 +139,66 @@ it('the order of the awards changes nothing', () => {
       expect(second).toEqual(first);
     }),
     { numRuns: 25, seed: SEED },
+  );
+});
+
+it('UEI joining conserves totals and stays permutation-invariant across whole-life and fiscal-year scopes', () => {
+  const rowArb = fc.record({
+    awardeeCountryCode: fc.constantFrom('US', 'CA', ''),
+    awardeeName: fc.constantFrom(
+      'Augustana College',
+      'AUGUSTANA COLLEGE',
+      'Cornell University',
+      'Cornell Univ - State',
+      '',
+    ),
+    awardeeStateCode: fc.constantFrom('IL', 'SD', 'NY', ''),
+    date: fc.constantFrom('05/01/2020', '04/01/2008', ''),
+    fy2024: fc.integer({ max: 500, min: 0 }),
+    fy2025: fc.integer({ max: 500, min: 0 }),
+    title: fc.constantFrom(
+      'Collaborative Research: Topic',
+      'Collaborative-Learning Systems',
+      'Ordinary Study',
+    ),
+    ueiNumber: fc.constantFrom('M49LL3GGY7B5', 'G56PUALJ3KT5', ''),
+  });
+  const cohortArb = fc.array(rowArb, { maxLength: 30, minLength: 1 }).chain((items) => {
+    const rows = items.map((item, index) =>
+      cohortRow(
+        rawAward({
+          awardeeCountryCode: item.awardeeCountryCode,
+          awardeeName: item.awardeeName,
+          awardeeStateCode: item.awardeeStateCode,
+          date: item.date,
+          fundsObligated: [
+            ...(item.fy2024 > 0 ? [`FY 2024 = $${item.fy2024}.00`] : []),
+            ...(item.fy2025 > 0 ? [`FY 2025 = $${item.fy2025}.00`] : []),
+          ],
+          fundsObligatedAmt: String(item.fy2024 + item.fy2025),
+          id: String(2_400_000 + index),
+          title: item.title,
+          ueiNumber: item.ueiNumber,
+        }),
+      ),
+    );
+    return fc.tuple(
+      fc.constant(rows),
+      fc.shuffledSubarray(rows, { maxLength: rows.length, minLength: rows.length }),
+    );
+  });
+
+  fc.assert(
+    fc.property(cohortArb, ([rows, shuffled]) => {
+      for (const scope of [SCOPE, { ...SCOPE, fiscalYear: 2025 }]) {
+        const first = summarize(rows, scope);
+        const second = summarize(shuffled, scope);
+        expect(second).toEqual(first);
+        expect(add(first.byAwardee)).toBe(first.cents);
+        expect(count(first.byAwardee)).toBe(first.awardsTotaled);
+        expect(new Set(first.byAwardee.map(({ key }) => key)).size).toBe(first.byAwardee.length);
+      }
+    }),
+    { numRuns: 30, seed: SEED },
   );
 });

@@ -73,6 +73,7 @@ const TOTALS = [
   'by_obligation_year',
   'by_program',
   'by_state',
+  'collaborative_awards',
   'largest_awards',
   'median_obligated',
   'next_top_offset',

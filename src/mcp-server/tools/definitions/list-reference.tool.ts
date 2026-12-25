@@ -69,6 +69,14 @@ const QUERY_EXAMPLES: ReadonlyArray<{ meaning?: string; query: string }> = [
   },
   { query: 'wom?n', meaning: '? stands for one letter, so this finds woman and women.' },
   {
+    query: 'dark matter?',
+    meaning: 'A trailing ? on a word is searched both as a wildcard and without it.',
+  },
+  {
+    query: 'self-assembly?',
+    meaning: 'A trailing ? after punctuation, quotes, or parentheses is removed.',
+  },
+  {
     query: 'machine-learning',
     meaning: 'A word with a hyphen is searched as a phrase, so this finds machine learning too.',
   },
@@ -127,11 +135,13 @@ const ANALYSIS_FIELDS = {
     'With fiscal_year, the awards whose money NSF gives no usable year for, and their whole-life dollars. Some of it can belong to the year asked for, so it is in no other figure.',
   largest_awards:
     'The awards with the most of the money in obligated_total, largest first, and equal ones by award number. The list ends at 500 awards; awards_totaled counts them all. An award to an individual has no awardee here.',
+  collaborative_awards:
+    'Totaled awards whose title carries an NSF collaborative marker, such as Collaborative Research:. NSF funds each institution on a collaborative project as a separate award, so projects are fewer than awards; dollars are not counted twice.',
 };
 
 const WITHHELD = {
   'awardee.kind':
-    'organization, or person when someone holds the award in their own name, as fellows do. The city of a person is withheld, and performance_site gives only a host institution, with its state and country.',
+    'organization, or person when someone holds the award in their own name, as fellows do. The city of a person is withheld, and performance_site gives only a host institution (name only in search rows and SQL; with state and country in full records).',
   '[email withheld]':
     "Stands in text where an email address was, as [phone withheld] does for a phone number. NSF's contact and street-address fields are never returned.",
 };
@@ -141,6 +151,8 @@ const COVERAGE = {
     'NSF does not publish declined proposals, reviewers, or reviews, so a success rate cannot be worked out.',
   'Money committed, not spent':
     'USAspending has what was paid. It files a grant under its award number, as in ASST_NON_1420634_049.',
+  'Collaborative awards':
+    'NSF funds each institution on a collaborative project as a separate award, usually under one title, so projects are fewer than awards while dollars are not counted twice. NSF does not link partner awards; to find partners, search the title in quotes with title_only: true.',
   'Awards before 1976':
     'Most, about 111,000, have only a title, awardee, state, amount, and start and expiration dates. Filters on award date, award type, person, program, directorate, division, country, or place of performance miss them; choose them by start_date_to, such as 1975-12-31.',
   'Awards before 1990':

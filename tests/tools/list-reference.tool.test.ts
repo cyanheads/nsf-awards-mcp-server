@@ -289,6 +289,8 @@ describe('query_syntax', () => {
     ['machine-learning', '"machine-learning"'],
     ['CO₂', 'CO2'],
     ['"El Niño"', '"El Niño" OR "El Nino"'],
+    ['dark matter?', 'dark AND matter? OR dark AND matter'],
+    ['self-assembly?', '"self-assembly"'],
   ])('shows %s as sent', async (query, sent) => {
     const { entry } = await list('query_syntax');
     expect(entry(query)?.details).toContain(`Sent to NSF as: ${sent}`);
@@ -365,7 +367,11 @@ describe('fields', () => {
     ['unallocated_amount', /With by_obligation_year it adds to obligated_total.*unsplit_awards/],
     ['unsplit_awards', /whole-life dollars.*in no other figure/],
     ['largest_awards', /largest first.*ends at 500 awards.*individual has no awardee/],
-    ['awardee.kind', /city of a person is withheld.*host institution, with its state and country/],
+    ['collaborative_awards', /collaborative.*fewer than awards.*dollars are not counted twice/],
+    [
+      'awardee.kind',
+      /city of a person is withheld.*host institution \(name only in search rows and SQL; with state and country in full records\)/,
+    ],
     ['[email withheld]', /\[phone withheld\].*never returned/],
   ])('say of %s what the figures rest on', async (field, meaning) => {
     const { entry } = await list('fields');
@@ -401,6 +407,7 @@ describe('coverage', () => {
     /before 1990/i,
     /public domain/,
     /Courtesy: U\.S\. National Science Foundation/,
+    /collaborative.*fewer than awards.*title_only/i,
   ])('speaks of %s', async (what) => {
     const { output } = await list('coverage');
     expect(output.entries.map(({ details, value }) => `${value}: ${details}`).join('\n')).toMatch(
@@ -451,7 +458,9 @@ describe('contains', () => {
     ['assistance_listings', '47.08 inactive office', ['47.080', '47.081']],
     ['assistance_listings', 'social behavioral & economic', ['47.075']],
     ['fields', 'unallocated', ['unallocated_amount']],
+    ['fields', 'collaborative', ['collaborative_awards']],
     ['coverage', 'public domain', ['Reuse and credit']],
+    ['coverage', 'collaborative title_only', ['Collaborative awards']],
   ])('of %s keeps the entries that hold all of %j', async (topic, contains, values) => {
     expect((await list(topic, contains)).values).toEqual(values);
   });

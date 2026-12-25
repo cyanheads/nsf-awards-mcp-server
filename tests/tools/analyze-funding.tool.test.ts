@@ -230,6 +230,7 @@ describe('a set of awards', () => {
       by_program: { group_count: 0, rows: [] },
       by_state: { group_count: 0, rows: [] },
       cohort_total: 0,
+      collaborative_awards: 0,
       complete: true,
       obligated_total: 0,
       terminated: { award_count: 0, obligated: 0 },
@@ -239,7 +240,9 @@ describe('a set of awards', () => {
     for (const absent of ['cursor', 'median_obligated', 'next_top_offset'])
       expect(output).not.toHaveProperty(absent);
     expect(output.notice).toContain('No awards match.');
+    expect(output.notice).not.toContain('collaborative');
     expect(text).toContain('No awards match.');
+    expect(text).toContain('**Collaborative awards:** 0');
     expect(queriesTo(nsf, AWARDS)).toHaveLength(1);
   });
 });
@@ -293,8 +296,132 @@ describe('a notice', () => {
   it('says nothing of the kind when there is nothing to say', async () => {
     nsfSends(nsf, rawAwards(12));
     expect(await noticeOf({ programs: ['165000'] })).not.toMatch(
-      /left out|whole-life|managed by another|missing|changed|Call again|reduced|No awards/,
+      /left out|whole-life|managed by another|missing|changed|Call again|reduced|No awards|collaborative/,
     );
+  });
+
+  it('says that collaborative awards make fewer projects than awards without double-counting dollars', async () => {
+    const paced = nsfSends(nsf, [
+      rawAward({
+        ...worth(50),
+        id: '2400001',
+        title: 'Collaborative Research: Pilot Hydrologic Measurement Facility',
+      }),
+      rawAward({
+        ...worth(30),
+        id: '2400002',
+        title: 'Collaborative Research Proposal: Pilot Hydrologic Measurement Facility',
+      }),
+      rawAward({
+        ...worth(20),
+        id: '2400003',
+        title: 'CAREER: Foundations of Collaborative Machine Learning',
+      }),
+    ]);
+    const { output, text } = await analyze({ aln: '47.050' });
+    expect(output.collaborative_awards).toBe(2);
+    expect(text).toContain('**Collaborative awards:** 2');
+    expect(output.notice).toMatch(/2 awards carry a collaborative title\./);
+    expect(output.notice).toMatch(/fewer than awards/);
+    expect(output.notice).toMatch(/dollars are not counted twice/);
+    expect(unescapeMarkdown(text)).toContain(output.notice ?? '');
+
+    paced.awards = [
+      rawAward({
+        ...worth(50),
+        id: '2400001',
+        title: 'D-ISN/Collaborative Research: Harm Reduction',
+      }),
+    ];
+    const single = await analyze({ aln: '47.050' });
+    expect(single.output.collaborative_awards).toBe(1);
+    expect(single.output.notice).toMatch(/1 award carries a collaborative title\./);
+
+    paced.awards = [
+      rawAward({ ...worth(20), id: '2400003', title: 'A Collaborative-Learning Framework' }),
+    ];
+    const none = await analyze({ aln: '47.050' });
+    expect(none.output.collaborative_awards).toBe(0);
+    expect(none.text).toContain('**Collaborative awards:** 0');
+    expect(none.output.notice ?? '').not.toContain('collaborative');
+  });
+
+  it('joins historical awards without a UEI into matching UEI rows in by_awardee', async () => {
+    nsfSends(nsf, [
+      rawAward({
+        ...worth(219_109),
+        awardeeCountryCode: 'US',
+        awardeeName: 'Augustana College',
+        awardeeStateCode: 'IL',
+        id: '0229698',
+        ueiNumber: 'M49LL3GGY7B5',
+      }),
+      rawHistorical({
+        awardeeName: 'Augustana College',
+        awardeeStateCode: 'IL',
+        fundsObligatedAmt: '9000',
+        id: '6008505',
+      }),
+      rawHistorical({
+        awardeeName: 'Augustana College',
+        awardeeStateCode: 'SD',
+        fundsObligatedAmt: '47300',
+        id: '6324124',
+      }),
+    ]);
+    const { output, text } = await analyze({ awardee_name: 'Augustana College' });
+    expect(output.by_awardee).toEqual({
+      group_count: 2,
+      rows: [
+        {
+          award_count: 2,
+          key: 'M49LL3GGY7B5',
+          label: 'Augustana College',
+          obligated: 228_109,
+        },
+        {
+          award_count: 1,
+          key: 'Augustana College',
+          obligated: 47_300,
+        },
+      ],
+    });
+    expect(text).toContain('M49LL3GGY7B5');
+    expect(text).toContain('$228,109');
+    expect(analyzeFundingTool.output.shape.by_awardee.description).toMatch(/awardee_uei/);
+  });
+
+  it('omits collaborative_awards while incomplete and scopes it to fiscal_year when complete', async () => {
+    const paced = nsfSends(
+      nsf,
+      [
+        rawAward({
+          fundsObligated: ['FY 2024 = $500.00'],
+          fundsObligatedAmt: '500',
+          id: '2400001',
+          title: 'Collaborative Research: FY24 Only',
+        }),
+        rawAward({
+          ...worth(400),
+          id: '2400002',
+          title: 'Ordinary Study: FY25 Only',
+        }),
+      ],
+      { isDated: true },
+    );
+    const fy25 = await analyze({ aln: '47.050', fiscal_year: 2025 });
+    expect(fy25.output.collaborative_awards).toBe(0);
+    expect(fy25.text).toContain('**Collaborative awards:** 0');
+    expect(fy25.output.notice ?? '').not.toContain('collaborative');
+
+    paced.awards = rawAwards(400, (index) => ({
+      title: `Collaborative Research: Award ${index}`,
+    }));
+    paced.msPerRow = 2_000;
+    const unfinished = await analyze({ aln: '47.050' });
+    expect(unfinished.output.complete).toBe(false);
+    expect(unfinished.output).not.toHaveProperty('collaborative_awards');
+    expect(unfinished.text).not.toContain('Collaborative awards');
   });
 
   it('names the awards whose money could not be read', async () => {
@@ -482,7 +609,19 @@ describe('a notice', () => {
     ],
     [
       { awardee_name: 'MIT' },
-      'awardee_name must be part of the name NSF records, such as Massachusetts Institute of Technology for MIT. Some universities are recorded as their foundation.',
+      'awardee_name must be part of the name NSF records, such as Massachusetts Institute of Technology for MIT. Try the campus or city word alone (Boulder, Urbana-Champaign, Stony Brook); some universities are recorded as their foundation.',
+    ],
+    [
+      { performance_site: 'UC Berkeley' },
+      'performance_site must be part of the institution name NSF records, such as University of California-Berkeley for UC Berkeley, or try the campus or city word alone (Boulder, Urbana-Champaign, Stony Brook).',
+    ],
+    [
+      { program_officer: 'Manda Adams' },
+      'NSF often records a program officer with a middle initial or a short first name; try the last name alone.',
+    ],
+    [
+      { program_officer: 'Adams, Manda' },
+      'NSF often records a program officer with a middle initial or a short first name; try the last name alone.',
     ],
     [{ division: '03040000' }, 'Check the code with nsf_list_reference topic organizations.'],
   ])('for no match says what to try: %j', async (input, hint) => {
@@ -491,6 +630,33 @@ describe('a notice', () => {
     const notice = await noticeOf(input);
     expect(notice).toContain('No awards match.');
     expect(notice).toContain(hint);
+  });
+
+  it('gives no program_officer hint for a single-word name on no match', async () => {
+    nsfHasNoList();
+    nsfSends(nsf, []);
+    const notice = await noticeOf({ program_officer: 'Kennan' });
+    expect(notice).toBe('No awards match.');
+  });
+
+  it('wires institution normalization and performance_site alternate-name notice on both surfaces', async () => {
+    nsfSends(nsf, rawAwards(2));
+    const { output, text } = await analyze({
+      awardee_name: 'The Pennsylvania State University',
+      performance_site: 'Georgia Institute of Technology',
+    });
+    expect(output.applied_filters).toMatchObject({
+      awardee_name: 'Pennsylvania State Univ',
+      performance_site: 'Georgia Institute of Technology',
+    });
+    expect(queriesTo(nsf, AWARDS)[0]).toMatchObject({
+      awardeeName: '"Pennsylvania State Univ"',
+      perfLocation: '"Georgia Institute of Technology"',
+    });
+    expect(output.notice).toContain(
+      'NSF also records this institution as Georgia Tech Research Corporation; repeat the call with that name as performance_site to check.',
+    );
+    expect(unescapeMarkdown(text)).toContain(output.notice ?? '');
   });
 
   it('about names says that a total by name is not yet one person', async () => {
@@ -1683,6 +1849,7 @@ describe('content[]', () => {
     const leaves = leavesOf(output);
     // The result is a full one, so the check below covers every output field.
     for (const field of [
+      'collaborative_awards',
       'cursor',
       'label',
       'median_obligated',

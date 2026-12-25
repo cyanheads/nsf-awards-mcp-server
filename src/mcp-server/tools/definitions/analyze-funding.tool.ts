@@ -150,6 +150,12 @@ const OutputSchema = z.object({
     .object({ award_count: awardCount, obligated })
     .optional()
     .describe('Awards NSF ended early.'),
+  collaborative_awards: z
+    .number()
+    .optional()
+    .describe(
+      'Totaled awards whose title carries an NSF collaborative marker. NSF funds each institution on a collaborative project as a separate award, so projects are fewer than awards.',
+    ),
   by_obligation_year: yearTotals(
     'Money by the year NSF committed it. With fiscal_year, that year alone.',
   ),
@@ -163,7 +169,7 @@ const OutputSchema = z.object({
   ),
   by_program: pagedGroups('Managing programs by code, so each dollar counts once.'),
   by_awardee: pagedGroups(
-    'Awardees by Unique Entity ID, or by name without one. People are one group, individuals.',
+    'Awardees by Unique Entity ID, or by name without one. An award without a UEI joins a UEI row when its name and state match exactly one UEI in the set without conflicting countries, so a UEI row can hold more awards than awardee_uei returns. People are one group, individuals.',
   ),
   by_state: pagedGroups("Awardee's state or territory."),
   largest_awards: z
@@ -542,6 +548,7 @@ export const analyzeFundingTool = tool(NAME, {
       field('Of that not split by year', dollars(result.unallocated_amount)),
       field('Median award', dollars(result.median_obligated)),
       field('Awards totaled', result.awards_totaled?.toString()),
+      field('Collaborative awards', result.collaborative_awards?.toString()),
     ]);
     const parts = [
       joinFields([
@@ -700,6 +707,7 @@ function toFigures(breakdowns: Breakdowns, { offset, size }: { offset: number; s
     unsplit_awards: breakdowns.unsplit && toAwardTotal(breakdowns.unsplit),
     median_obligated: toDollars(breakdowns.medianCents),
     terminated: toAwardTotal(breakdowns.terminated),
+    collaborative_awards: breakdowns.collaborativeAwards,
     by_obligation_year: breakdowns.byObligationYear.map(toYear),
     by_award_year: breakdowns.byAwardYear.map(toYear),
     by_directorate: breakdowns.byDirectorate.map(toGroup),
