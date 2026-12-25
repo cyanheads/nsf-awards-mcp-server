@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.1.3](changelog/0.1.x/0.1.3.md) — 2026-12-24
+
+Page long publication lists, add program_officer and performance_site to search and SQL, count collaborative awards, merge no-UEI awardees, and fix filter, prefix, truncation, and float32 rounding bugs.
+
 ## [0.1.2](changelog/0.1.x/0.1.2.md) — 2026-12-22
 
 Analyze the money of one fiscal year, list the largest awards, total sets of up to 25,000, and filter by awardee country or performance site.

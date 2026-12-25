@@ -1,6 +1,6 @@
 {
   "name": "nsf-awards-mcp-server",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Search US National Science Foundation (NSF) awards, read full records, and total their funding by year, program, institution, and state via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
