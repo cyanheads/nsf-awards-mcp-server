@@ -2,9 +2,9 @@
 
 **Server:** @cyanheads/nsf-awards-mcp-server
 **Version:** 0.1.3
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
-**Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.29`
+**Engines:** Bun ≥1.5.0, Node ≥24.0.0
+**MCP SDK:** `@modelcontextprotocol/server` ^2.6.0
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
@@ -62,9 +62,9 @@ NSF publishes no rate limit. The client paces itself with two pacers of 3 reques
 
 An amount is an **obligation**, money NSF has committed, never money spent.
 
-- `obligated_amount` is the smaller of `fundsObligatedAmt` and the sum of the fiscal-year lines, because the reported total often keeps money NSF later took back. When the lines add to more, there is no split by year.
+- `obligated_amount` uses the fiscal-year sum when it is lower than `fundsObligatedAmt` or exceeds it within rounding tolerance ($1 per line plus a float32 allowance on the total and each line). A larger excess or missing lines leave the reported total without a yearly split. Search shows `reported_obligated` when the figures differ. Full records and SQL include it whenever available.
 - If the total or a line cannot be read, the award's money is unknown. Search and get omit it; analysis leaves the award out of every figure and lists it in `unreadable_awards`, and fails when more than half are unreadable.
-- For the money of one fiscal year, send `fiscal_year`. It reads two sets that share no award (`fiscal-year-set.ts`): awards that expire on or after the first day of the year and start by the end of the seventh fiscal year after it, and awards made on or after that day that NSF dates as expired before it. Never choose by award date: large awards get money for a decade. For a trend over several years, `expiration_date_from` with the first day of the first one is right from fiscal 1980 on.
+- `fiscal_year` reads two disjoint sets (`fiscal-year-set.ts`). The first includes awards expiring on or after the first day of the year and starting by the end of the seventh fiscal year after it. The second adds awards made on or after that day but dated as expired before it. Choosing by award date alone misses long-running awards. For trends from fiscal 1980 on, `expiration_date_from` can miss the second set and `by_obligation_year` omits money without a yearly split.
 - With `fiscal_year` every figure is that year's money, except `unsplit_awards`, which holds the whole-life money of awards NSF doesn't split by year.
 - Sums run in integer cents. Outputs are dollars.
 - `min_obligated`, `max_obligated`, and the size facets compare NSF's raw figure.
@@ -308,8 +308,6 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run bundle` | Build, pack, and clean a `.mcpb` for one-click Claude Desktop install |
 | `bun run release:github` | Create the GitHub Release for a tag |
 | `bun run publish-mcp` | Publish `server.json` to the MCP Registry |
-
-**Dependency hold:** `fast-check` stays on `^4.11.1` while `@cyanheads/mcp-ts-core` declares it as `^4.9.0` in `peerDependencies`; npm reports the 5.x line as invalid. Drop the hold when the framework's range admits 5.x.
 
 **CI is one file.** `.github/workflows/codeql.yml` (scaffolded) is the only GitHub Actions workflow: CodeQL is GitHub-owned end to end, and the file runs only while the repo's CodeQL *default setup* is turned off. Verification — `devcheck`, tests, the release gates — runs locally; don't add a workflow that re-runs it.
 

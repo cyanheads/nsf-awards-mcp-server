@@ -4,7 +4,7 @@ description: Gates and identifier hops for the nsf_* tools over National Science
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.2"
+  version: "1.3"
 ---
 
 ## Scope
@@ -16,8 +16,9 @@ Who NSF funded, for what, and how much it committed, read live from NSF's award 
 | Identifier | Comes from | Leads to |
 |:--|:--|:--|
 | Award number (`1901031`) | every award row | nsf_get_awards. USAspending files a grant or cooperative agreement as `ASST_NON_1901031_049`. OpenAlex lists papers that acknowledge the bare number, and can hold more than NSF's own list |
-| DOI | publications in nsf_get_awards | Crossref or OpenAlex |
+| DOI | `doi` and any `additional_dois` on a publication in nsf_get_awards | Look up each in Crossref or OpenAlex. A correction can come first. Check titles and relations before citing the paper |
 | UEI | the awardee on a row, and the key of a `by_awardee` row | the awardee UEI filter here, and the recipient in USAspending. A `by_awardee` UEI row joins pre-UEI awards matching the same name and state (without conflicting countries), so it can hold more awards than filtering by `awardee_uei` returns |
+| Parent UEI | `awardee.parent_uei` in search or detail | Use `awardee_parent_uei` for a system and check the campuses in `by_awardee`. Adding `awardee_uei` restricts the result to one direct recipient |
 | ALN (`47.049`) | award rows, or nsf_list_reference | Grants.gov and USAspending. It covers a whole directorate, and one call can list many, so it never identifies a program |
 | Division code | nsf_list_reference topic organizations | the division filter. One field can have two; see Gates |
 | Program code (`127100`), initiative code (`1045`) | full records in nsf_get_awards, or `applied_filters` after a search by name | the programs filter, and the code columns in SQL |
@@ -26,14 +27,14 @@ Who NSF funded, for what, and how much it committed, read live from NSF's award 
 
 ### Before quoting a dollar figure
 
-- **For one fiscal year, send `fiscal_year`.** Every figure is then that year's money, so `by_state`, `by_awardee`, and `largest_awards` rank that year. Without it those hold whole-life money: in one program California was third by whole-life money and sixth in fiscal year 2025.
-- **For a trend, choose awards by expiration date.** Set the earliest expiration date to the first day of the first year you will report (2020-10-01 for fiscal 2021), no earlier than fiscal 1980, and send no other date filter or status. Read that year and later ones in `by_obligation_year`, and drop the earlier rows, which are undercounts, not small budgets. Choosing by award date misses long-running awards: for Colorado in fiscal 2025, awards made since 2018-10-01 give $221M and the expiration date gives $353M.
+- **For one fiscal year, send `fiscal_year`.** `by_state`, `by_awardee` and `largest_awards` then rank that year. Report `unsplit_awards` separately. Its lifetime dollars cannot be assigned to the year. Without `fiscal_year` the rankings cover whole awards, which can change the order.
+- **For a trend, choose awards by expiration date.** Set `expiration_date_from` to the first day of the first fiscal year you will report (2020-10-01 for fiscal 2021), no earlier than fiscal 1980. Omit other date filters and status. Drop earlier rows of `by_obligation_year` because they undercount funding. Even the remaining years can miss obligations recorded after expiration and money without a yearly split (`unallocated_amount`). Check an individual year with `fiscal_year`.
 - **If a set is over 25,000 awards,** split a trend by start date into windows that don't overlap and add up the same year from each. With `fiscal_year`, which takes no dates, split by directorate or state.
 - **About 111,000 awards from before 1976 carry no award date, type, investigator, program, directorate, country, or place of performance.** A total for a state or institution with no dates includes them, their awards under `Not given` and their money in `unallocated_amount`, or in `unsplit_awards` with `fiscal_year`; a filter on any of those fields leaves them out, so a total for the country United States misses them, though most have a state. Start dates are real, so an earliest start date of 1976-01-01 excludes them and a latest one of 1975-12-31 picks that era.
 - **A program's total includes awards it only co-funds,** and NSF doesn't publish each program's share. The row for its code in `by_program` is the awards it managed. Report that figure as "awards managed by the program", since other programs can have paid into those too. An initiative such as CAREER tags awards that many programs manage, so read its total and not a `by_program` row.
 - **The money in `terminated` is what NSF had committed, not what was cut.** NSF often leaves the obligation untouched: 1901031, ended in 2025, still shows its full $1,006,773 here, while USAspending shows $704,517 paid. Look up each award in USAspending before saying what was lost. Its payment data can start partway through an older award, so compare the obligation in its account data with the total obligation before subtracting. Date any count, because an award that is reinstated seems to lose the mark. Some terminated awards still read as active, so count them by `terminated`.
-- **An award at $0 had all its money taken back.** That can mean it moved with its investigator to a new institution under a new number: 1914552 shows $0 here, and 2006194 has its title, its investigator, and the money. Search the title before you call it cancelled.
-- **Collaborative projects are split into one award per institution.** When `collaborative_awards` is above 0, the number of projects is fewer than the number of awards, though dollars are not counted twice because each award holds its own share. NSF does not link partner awards; to find them, search the quoted title with `title_only: true`.
+- **Check `reported_obligated` when a search row looks outside the amount range.** Filters and size facets use that figure. On 1914552 the reported $907,462 nets to $0. Award 2006194 has the same title, investigator and money. Check for a transfer before calling a zero-net award cancelled.
+- **Count awards separately from projects.** `collaborative_awards` counts titles with a collaboration marker. If the set includes partner awards for one project, there are fewer projects than awards. Each award holds its own share. NSF does not link partners, so search the quoted title with `title_only: true` and compare institutions and dates.
 
 ### Before describing a field or division over time
 
@@ -45,7 +46,7 @@ Who NSF funded, for what, and how much it committed, read live from NSF's award 
 ### Before saying NSF funded nothing
 
 - **An institution's full name can still miss,** because the awardee can be its foundation or university system. Common official names (such as `Georgia Institute of Technology` or `Pennsylvania State University`) are rewritten for `awardee_name`, and a leading `The ` is dropped, but other institutions are still recorded under a foundation or shortened form. When an institution finds little, try the campus or city word alone, or put its everyday name in the query with its state, read the awardee on those rows, and filter by that.
-- **A UEI misses awards that carry none,** mostly old ones: one university has 9,498 awards by name and 8,005 by UEI. Use the name for history.
+- **A UEI misses awards that carry none,** mostly old ones: one university has 9,498 awards by name and 8,005 by UEI. Use the name for history. Even a campus with a UEI can lack a recorded parent. Check individual campuses before calling a system total complete.
 - **A partner is not an awardee.** Check the performance site filter for work done at an institution while another holds the award (39 awards are carried out at Oak Ridge National Laboratory, 25 of them held by others), and the query for a partner named only in the abstract. A fellow holds their own award, so look for an institution's fellows by performance site and award type, for those who started in 2012 or later.
 - **For awards before about 1990 a topic search sees little more than titles.** Try broader title words, an investigator, or an institution, and say that only titles were searched.
 - **A word matches only as written.** With start dates from 2018 through 2020, `permafrost microbe` finds nothing, `permafrost microbial` 15 awards, and `permafrost microb*` 21. End a word with `*` before you call a topic unfunded. An accented word also finds its plain spelling, but not the reverse: a search for El Nino finds 845 of the 1,061 awards that El Niño finds, so send the accented form.
@@ -64,7 +65,7 @@ Who NSF funded, for what, and how much it committed, read live from NSF's award 
 
 ### SQL over sets of awards
 
-Where nsf_dataframe_query is listed, a finished nsf_analyze_funding stages an awards table and an obligations table, and its `dataset` field names both along with their `canvas_id`. Call nsf_dataframe_describe with that id for the column names, then nsf_dataframe_query. Send the same `canvas_id` with the next analysis to put its tables beside the first. Each use of a canvas moves its `expires_at` later, up to seven days after it was made; once it passes, run the analyses again. Where the tool isn't listed, run one analysis per group and compare the results.
+Where nsf_dataframe_query is listed, a finished nsf_analyze_funding stages an awards table and an obligations table, and its `dataset` field names both along with their `canvas_id`. Call nsf_dataframe_describe with that id for the column names, then nsf_dataframe_query. Send the same `canvas_id` with the next analysis to put its tables beside the first. Each use can extend `expires_at` up to seven days after creation. A busy public server can reclaim an idle canvas earlier. If it disappears, rerun the analyses. Where the tool isn't listed, run one analysis per group and compare the results.
 
 **One field across the reorganization.** Analyze the old division, then the new one on the same canvas with the same other filters. An award has one division, so the sets never overlap:
 

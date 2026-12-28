@@ -1,6 +1,6 @@
 # nsf-awards-mcp-server - Directory Structure
 
-Generated on: 2026-12-23 01:07:24
+Generated on: 2026-12-28 02:50:36
 
 ```text
 nsf-awards-mcp-server/
@@ -132,7 +132,6 @@ nsf-awards-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
@@ -184,6 +183,7 @@ nsf-awards-mcp-server/
 │   │       ├── organizations.ts
 │   │       ├── plain-text.ts
 │   │       ├── programs.ts
+│   │       ├── publication-identifiers.ts
 │   │       ├── query-grammar.ts
 │   │       ├── reference-data.ts
 │   │       ├── spellings.ts
@@ -262,6 +262,7 @@ nsf-awards-mcp-server/
 │   │   ├── analyze-funding.strict.test.ts
 │   │   ├── analyze-funding.tables.test.ts
 │   │   ├── analyze-funding.tool.test.ts
+│   │   ├── award-filters.test.ts
 │   │   ├── clamp-limit.test.ts
 │   │   ├── dataframe-describe.tool.test.ts
 │   │   ├── dataframe-drop.tool.test.ts
@@ -271,6 +272,7 @@ nsf-awards-mcp-server/
 │   │   ├── dataframe-query.turns.test.ts
 │   │   ├── dataframe.leak.test.ts
 │   │   ├── get-awards.leak.test.ts
+│   │   ├── get-awards.outcomes.test.ts
 │   │   ├── get-awards.tool.test.ts
 │   │   ├── list-reference.tool.test.ts
 │   │   ├── render-award.test.ts

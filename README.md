@@ -7,7 +7,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.1.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/nsf-awards-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/nsf-awards-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/nsf-awards-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.1.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/nsf-awards-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.6.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/nsf-awards-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/nsf-awards-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.5.0-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -51,11 +51,13 @@ Ships the [`nsf-awards-guide`](./skills/nsf-awards-guide/SKILL.md) agent skill (
 
 ### `nsf_search_awards` <sub>tool</sub>
 
-- `query` searches titles and abstracts with `"phrases"`, `*` and `?` wildcards, `OR`, `NOT`, and parentheses. A word matches only as written: it takes `microb*` to find microbe, microbes, and microbial
+- `query` searches titles and abstracts with `"phrases"`, `*` and `?` wildcards, `AND`, `OR`, `NOT`, and parentheses. Supply both sides of `AND` and `OR`. Use `microb*` to find microbe, microbes, and microbial
 - Filter by investigator, program officer, awardee (name, UEI, state, or country), place of work (institution, state, or congressional district), directorate, division, ALN, award type, `status`, amount, and award, start, or expiration date
-- `programs` takes names, acronyms, or codes, NSF-wide initiatives included: `Computational Mathematics`, `LTER`, `CAREER`. A name that fits several fails as `ambiguous_program` with the candidates
+- For a university system, copy `awardee.parent_uei` from a search or detail row into `awardee_parent_uei`. Only awards with that recorded parent match. Add `awardee_uei` to narrow to one recipient
+- `programs` takes names, acronyms, or codes, NSF-wide initiatives included: `Computational Mathematics`, `LTER`, `CAREER`. A name that fits several fails as `ambiguous_program` with every matching code, name and kind
 - `sort` is `newest` start date first (default) or `award_number`, the one to use for reading a whole list; there is no ranking by relevance. `limit` is 25 by default and 250 at most, and `offset` reaches the first 10,000 matches
 - `facets: true` counts every match by state, country, directorate, award type, and size
+- `min_obligated`, `max_obligated` and size facets use NSF’s reported total. Search shows `reported_obligated` alongside `obligated_amount` when the two differ, including transfers with a net of $0
 - Permafrost microbes, 2018 to 2020: `{ "query": "permafrost microb*", "start_date_from": "2018-01-01", "start_date_to": "2020-12-31" }`
 - Awards in Massachusetts that NSF ended early: `{ "status": "terminated", "awardee_states": ["MA"], "facets": true }`
 
@@ -66,6 +68,7 @@ Ships the [`nsf-awards-guide`](./skills/nsf-awards-guide/SKILL.md) agent skill (
 - `ids` takes award numbers as papers print them (`DMR-1420634`, `NSF Award No. 1420634`, `DMS-09-06392`), nsf.gov award links, and USAspending IDs such as `ASST_NON_1420634_049`
 - One call reads the first 75 numbers and returns the rest in `deferred_ids`. Numbers with no award, and entries that aren't award numbers, come back in `not_found`
 - Each record has the abstract, investigators, awardee, program codes, and dollars by fiscal year. `include` adds `publications` (citations with DOIs and free full-text links, paged with `publications_offset` and `publications_limit`, default 100 and cap 250) and `project_outcomes`, the grantee's final report
+- A citation can have several identifiers. Check `doi` and `additional_dois` before choosing the paper or its correction. Each citation occupies one row
 - What a CAREER award on materials for energy storage produced: `{ "ids": ["NSF Award No. 1454151"], "include": ["publications", "project_outcomes"] }`
 
 ---
@@ -76,9 +79,9 @@ Ships the [`nsf-awards-guide`](./skills/nsf-awards-guide/SKILL.md) agent skill (
 - One call can take most of a minute. A large set returns `complete: false` and a `cursor` to call again with, and totals come once every award has been read
 - Returns `obligated_total`, `median_obligated`, how many awards NSF ended early, and breakdowns by year, directorate, award type, division, program, awardee, and state, with the largest awards
 - `top` sets the rows for divisions, programs, awardees, states, and largest awards (default 10, at most 500). Page them with `top_offset` and the `cursor`, which lasts 30 minutes after its last use
-- `fiscal_year`, from 1978 on, counts only the money of that federal fiscal year. Without it, figures are the whole-life money of the awards chosen, even with a date filter
+- `fiscal_year`, from 1978 on, counts money committed during that federal fiscal year. `unsplit_awards` shows awards with no usable yearly split separately. Without `fiscal_year`, totals cover the lifetimes of the selected awards
 - Universities by CAREER money in fiscal 2025: `{ "programs": ["CAREER"], "fiscal_year": 2025 }`
-- For a trend, set `expiration_date_from` to the first day of the first year, send no other date or `status`, and read `by_obligation_year`. Long-term ecological research from fiscal 2016 on: `{ "programs": ["LTER"], "expiration_date_from": "2015-10-01" }`
+- For a trend, set `expiration_date_from` to the first day of the first year, send no other date or `status`, and read `by_obligation_year`. Even those years can miss commitments recorded after expiration and money with no yearly split (`unallocated_amount`). For example, use this for long-term ecological research from fiscal 2016 on `{ "programs": ["LTER"], "expiration_date_from": "2015-10-01" }`
 
 ---
 
@@ -93,7 +96,7 @@ Ships the [`nsf-awards-guide`](./skills/nsf-awards-guide/SKILL.md) agent skill (
 ### `nsf_dataframe_query` <sub>tool</sub>
 
 - Takes a `canvas_id` and one `SELECT` in `sql` (DuckDB). `limit` is 25 rows by default and 1,000 at most; `offset` reaches the first 10,000
-- A query can run for 30 seconds, and a page can hold 4 MB
+- A query can run for 30 seconds and return up to 500 columns. For wide rows, lower `limit` to reduce the size of each page
 - States by long-term ecological research money in fiscal 2025, from the tables of the `LTER` analysis above:
 
   ```sql
@@ -115,6 +118,7 @@ Ships the [`nsf-awards-guide`](./skills/nsf-awards-guide/SKILL.md) agent skill (
 ### `nsf_list_reference` <sub>tool</sub>
 
 - `topic` is `organizations`, `award_types`, `assistance_listings`, `query_syntax`, `fields`, or `coverage`; `contains` keeps the entries that hold all of its words
+- `contains` accepts pasted terms such as `“Fellowship Award”` and `MPS–Core`. Omit it to list the whole topic
 - NSF renumbered its divisions in 2026, so one field can have an old code and a new one. `organizations` lists both and marks the new ones
 
 ## Features
@@ -125,7 +129,7 @@ NSF-specific:
 
 - Only funded awards are published. There are no declined proposals or reviews, so a success rate can't be worked out
 - Dollars are obligations, money NSF has committed. What was paid out is in [USAspending](https://www.usaspending.gov/)
-- NSF's own total often keeps money it later took back, so `obligated_amount` is the smaller of that total and the sum of the yearly lines. Full records also give NSF's figure, as `reported_obligated`
+- `obligated_amount` uses the yearly sum because NSF’s reported total can still include money it took back. A sum slightly above the reported figure also counts if rounding explains the difference. A larger excess or missing lines leave the reported amount without a yearly split. Full records and SQL tables include `reported_obligated` whenever available
 - Old records are thin. Most awards from before 1976 have only a title, awardee, state, amount, and start and expiration dates, and few from before 1990 have an abstract
 - NSF's search joins words with OR and ignores parentheses. `query` is read as ordinary Boolean logic and rewritten for it, or refused with the reason
 - NSF's email, phone, street address, and ZIP fields are never returned, email addresses and phone numbers in text are masked (a postal address typed into an abstract is not detected), fellows' home cities are withheld, and a fellow's performance site is shown only when it is a host institution
@@ -197,7 +201,7 @@ When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/repor
 
 ### Local development
 
-Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
+Requires [Bun v1.5.0](https://bun.sh/) or higher (or Node.js v24+).
 
 - **Clone and install:**
 
