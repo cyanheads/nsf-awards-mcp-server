@@ -113,9 +113,16 @@ export const dataframeQueryTool = sqlOnly(
       {
         reason: 'result_too_large',
         code: JsonRpcErrorCode.ValidationError,
-        when: 'The page holds over 4 MB, or the SELECT returns over 500 columns.',
+        when: 'The SELECT returns over 500 columns.',
+        recovery: 'Select at most 500 columns, then run the query again.',
+      },
+      {
+        reason: 'query_out_of_memory',
+        code: JsonRpcErrorCode.DatabaseError,
+        thrownBy: 'service',
+        when: 'DuckDB ran out of canvas memory while checking or running the query.',
         recovery:
-          'Select fewer columns, lower limit, or shorten long values with left(column, 200), then run it again.',
+          'Filter rows before aggregating or joining, or select fewer columns. Concurrent queries share canvas memory, so a small query may succeed on retry.',
       },
       {
         reason: 'non_select_statement',

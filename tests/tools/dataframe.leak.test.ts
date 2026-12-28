@@ -129,8 +129,10 @@ describe('contact details', () => {
     const { output, text } = await describeCanvas(canvas_id);
     expectNoMarker(JSON.stringify(output) + text);
     const columns = output.tables.flatMap((table) => table.columns.map(({ name }) => name));
-    expect(columns).toHaveLength(32);
-    expect(columns).toEqual(expect.arrayContaining(['program_officer', 'performance_site']));
+    expect(columns).toHaveLength(33);
+    expect(columns).toEqual(
+      expect.arrayContaining(['program_officer', 'performance_site', 'awardee_parent_uei']),
+    );
     expect(columns.filter((name) => /city|address|zip|mail|phone|abstract/.test(name))).toEqual([]);
   });
 

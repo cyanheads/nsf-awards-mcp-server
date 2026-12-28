@@ -1,7 +1,6 @@
 /**
  * @fileoverview Runs the SQL a caller sends, within what one call may take of a server that others
- * share: no function that makes much out of little, no page too large to answer with, and two
- * statements at a time.
+ * share. Limits cover functions, columns, rows, time and concurrent statements.
  * @module services/cohort/caller-sql
  */
 
@@ -10,12 +9,7 @@ import type { CanvasInstance } from '@cyanheads/mcp-ts-core/canvas';
 import { config } from '@cyanheads/mcp-ts-core/config';
 import { McpError } from '@cyanheads/mcp-ts-core/errors';
 
-/**
- * Largest page, by the names and values in it as text. 1,000 awards with every column take about
- * 1.3 MB when all their titles are long.
- */
-const MOST_BYTES = 4_000_000;
-/** Ten awards tables side by side have 260. DuckDB takes seconds to plan a page of 1,000. */
+/** DuckDB takes seconds to plan a page of 1,000 columns. */
 const MOST_COLUMNS = 500;
 
 /**
@@ -169,23 +163,6 @@ const ParsedSchema = z.object({ statements: z.array(z.unknown()).default([]) });
 
 const quoted = (text: string) => `'${text.replaceAll("'", "''")}'`;
 
-/**
- * A page and, with each row, the bytes up to its end. Once they pass the most a page may hold,
- * every value is NULL, so what is too large never leaves the engine. The caller's SQL goes in as a
- * string, which it can't break out of, and its columns get names that can't clash.
- */
-function pageSql({ size, sql, start }: PageRequest, columns: string[]): string {
-  const names = columns.map((_, index) => `c${index}`);
-  const namesBytes = columns.reduce((sum, name) => sum + Buffer.byteLength(name), 0);
-  const valuesBytes = `coalesce(list_sum([${names.map((name) => `strlen(${name}::VARCHAR)`)}]), 0)`;
-  return `
-    SELECT ${names.map((name) => `CASE WHEN bytes <= ${MOST_BYTES} THEN ${name} END AS ${name}`)}, bytes
-    FROM (
-      SELECT *, sum(${namesBytes} + ${valuesBytes}) OVER (ROWS UNBOUNDED PRECEDING) AS bytes
-      FROM (SELECT * FROM query(${quoted(sql)}) AS q(${names}) LIMIT ${size + 1} OFFSET ${start})
-    )`;
-}
-
 async function readPage(
   canvas: CanvasInstance,
   request: PageRequest,
@@ -218,24 +195,20 @@ async function readPage(
     );
   const columns = described.rows.map(({ column_name }) => String(column_name));
 
+  // Positional aliases keep duplicate column names distinct until the tool assigns row keys.
+  const names = columns.map((_, index) => `c${index}`);
+  const pageSql = `SELECT * FROM query(${quoted(sql)}) AS q(${names}) LIMIT ${size + 1} OFFSET ${start}`;
   const result = await inOwnWords(
-    canvas.query(pageSql(request, columns), { rowLimit: Math.min(size + 1, mostRows), signal }),
+    canvas.query(pageSql, { rowLimit: Math.min(size + 1, mostRows), signal }),
   );
   // One row more than the page has tells whether there are others.
   const hasMore = result.rowCount > size || result.truncated === true;
   const rows = result.rows.slice(0, size);
-  const bytes = Number(rows.at(-1)?.bytes ?? 0);
-  if (bytes > MOST_BYTES)
-    return refuse(
-      'result_too_large',
-      `${rows.length === 1 ? 'This row holds' : `These ${count(rows.length)} rows hold`} ${megabytes(bytes)} MB, and one call returns at most ${megabytes(MOST_BYTES)} MB.`,
-    );
-
   const page: Page = {
     columns,
     hasMore,
     ok: true,
-    rows: rows.map((row) => columns.map((_, index) => row[`c${index}`])),
+    rows: rows.map((row) => names.map((name) => row[name])),
   };
   if (start === 0 || hasMore || rows.length > 0) return page;
   const counted = await inOwnWords(
@@ -262,8 +235,6 @@ async function inOwnWords<T>(running: Promise<T>): Promise<T> {
 }
 
 const count = (value: number) => value.toLocaleString('en-US');
-const megabytes = (bytes: number) =>
-  (bytes / 1_000_000).toLocaleString('en-US', { maximumFractionDigits: 1 });
 
 // --- Turns ---------------------------------------------------------------------------------------
 

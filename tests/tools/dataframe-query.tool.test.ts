@@ -5,7 +5,7 @@
  */
 
 import { assertReadOnlyQuery } from '@cyanheads/mcp-ts-core/canvas';
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { databaseError, JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { toolContractSuite } from '@cyanheads/mcp-ts-core/testing/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -126,7 +126,7 @@ describe('rows', () => {
   it('of the staged tables show every value on both surfaces', async () => {
     const { awards_table: awards, canvas_id } = await stageAwards();
     const { output, text } = await query(canvas_id, `SELECT * FROM ${awards} ORDER BY id`);
-    expect(output.columns).toHaveLength(29);
+    expect(output.columns).toHaveLength(30);
     expect(output.rows).toMatchObject([
       { id: '2400001', obligated_amount: 500_000, title: 'Kelp forest canopies' },
       { id: '2400002', obligated_amount: 1_234.5, title: 'Tidal marsh sediments' },
@@ -204,6 +204,21 @@ describe('rows', () => {
 });
 
 describe('columns that share a name', () => {
+  it('keep their keys and values across pages', async () => {
+    const canvasId = await emptyCanvas();
+    const sql = 'SELECT n AS id, n + 10 AS id FROM (VALUES (1), (2), (3)) t(n) ORDER BY n';
+    for (const offset of [0, 1, 2]) {
+      const { output, text } = await query(canvasId, sql, { limit: 1, offset });
+      expect(output.columns).toEqual(['id', 'id:1']);
+      expect(output.rows).toEqual([{ id: offset + 1, 'id:1': offset + 11 }]);
+      expect(output.next_offset).toBe(offset < 2 ? offset + 1 : undefined);
+      expect(cellsOf(text)).toEqual([
+        ['id', 'id:1'],
+        [String(offset + 1), String(offset + 11)],
+      ]);
+    }
+  });
+
   it('are numbered, on both surfaces, and lose no value', async () => {
     const { output, text } = await query(await emptyCanvas(), `SELECT 1 AS id, 2 AS id, 3 AS id`);
     expect(output).toEqual({
@@ -536,6 +551,21 @@ describe('a refusal', () => {
     expect(text).toContain('reason denied_function_in_plan');
   });
 
+  it('distinguishes a canvas memory error from a column limit on both surfaces', async () => {
+    const canvasId = await emptyCanvas();
+    vi.spyOn(sql.canvas.getProvider(), 'query').mockRejectedValueOnce(
+      databaseError('Out of Memory Error', { reason: 'query_out_of_memory' }),
+    );
+    const { error, text } = await refusal(canvasId, 'SELECT 1');
+    const hint =
+      'Filter rows before aggregating or joining, or select fewer columns. Concurrent queries share canvas memory, so a small query may succeed on retry.';
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.DatabaseError,
+      data: { reason: 'query_out_of_memory', recovery: { hint } },
+    });
+    expect(text).toContain(hint);
+  });
+
   it('is declared for every reason, with the recovery of the design', () => {
     const FIX = 'Call nsf_dataframe_describe for column names and types, then correct the SQL.';
     const SELECT_ONLY = 'Send one SELECT that reads only the tables nsf_dataframe_describe lists.';
@@ -571,7 +601,12 @@ describe('a refusal', () => {
       [
         'result_too_large',
         ValidationError,
-        'Select fewer columns, lower limit, or shorten long values with left(column, 200), then run it again.',
+        'Select at most 500 columns, then run the query again.',
+      ],
+      [
+        'query_out_of_memory',
+        JsonRpcErrorCode.DatabaseError,
+        'Filter rows before aggregating or joining, or select fewer columns. Concurrent queries share canvas memory, so a small query may succeed on retry.',
       ],
       ['non_select_statement', ValidationError, SELECT_ONLY],
       ['multi_statement', ValidationError, SELECT_ONLY],

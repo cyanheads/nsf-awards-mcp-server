@@ -208,80 +208,58 @@ describe('a function', () => {
 
 describe('a page', () => {
   /** Every number of the table in one text of 60,889 characters. */
-  const TEXT = `(SELECT string_agg(n::VARCHAR, ',') AS s FROM numbers)`;
-  const RECOVERY =
-    'Select fewer columns, lower limit, or shorten long values with left(column, 200), then run it again.';
+  const TEXT = `(SELECT string_agg(n::VARCHAR, ',' ORDER BY n) AS s FROM numbers)`;
+  const values = Array.from({ length: 12_000 }, (_, n) => n);
+  const digits = values.join(',');
+  const RECOVERY = 'Select at most 500 columns, then run the query again.';
 
-  /** The characters of every answer the canvas gave, as JSON. */
-  function charactersRead() {
-    const running = vi.spyOn(sql.canvas.getProvider(), 'query');
-    return async () => {
-      const answers = await Promise.all(running.mock.results.map(({ value }) => value));
-      return answers.reduce((sum: number, { rows }) => sum + JSON.stringify(rows).length, 0);
-    };
-  }
-
-  async function expectTooLarge(input: { limit?: number; sql: string }, message: string) {
-    const canvasId = await numbersCanvas(sql);
-    const read = charactersRead();
-    const result = await call(dataframeQueryTool, { canvas_id: canvasId, ...input });
-    const answered = JSON.stringify(result).length;
-    expect(answered, 'characters answered').toBeLessThan(5_000);
-    const { error, text } = readFailure(result);
-    expect(error).toMatchObject({
-      code: JsonRpcErrorCode.ValidationError,
-      data: { reason: 'result_too_large', recovery: { hint: RECOVERY } },
-      message,
-    });
-    expect(unescapeMarkdown(text)).toContain(message);
-    expect(unescapeMarkdown(text)).toContain(RECOVERY);
-    return await read();
-  }
-
-  it('of 4 MB is served, and a larger one is refused before it leaves the engine', async () => {
+  it('paginates wide rows by count without replacing any values', async () => {
     const wide = `SELECT n, s FROM numbers, ${TEXT} ORDER BY n`;
-    const { output } = await query(await numbersCanvas(sql), wide, { limit: 60 });
-    expect(output.rows).toHaveLength(60);
-    expect(output.rows.at(-1)?.n).toBe(59);
-    expect(String(output.rows.at(-1)?.s)).toHaveLength(60_889);
-    vi.restoreAllMocks();
-
-    const message = 'These 1,000 rows hold 60.9 MB, and one call returns at most 4 MB.';
-    expect(await expectTooLarge({ limit: 1_000, sql: wide }, message)).toBeLessThan(4_200_000);
+    const canvasId = await numbersCanvas(sql);
+    for (const limit of [60, 1_000]) {
+      const { output, text } = await query(canvasId, wide, { limit });
+      expect(output.rows).toHaveLength(limit);
+      expect(output.next_offset).toBe(limit);
+      expect(output.rows.every(({ n, s }, i) => n === i && s === digits)).toBe(true);
+      expect(text.includes(`| ${limit - 1} | ${digits} |`)).toBe(true);
+      expect(text.includes(`| ${limit} | ${digits} |`)).toBe(false);
+    }
   });
 
-  it('is measured from its own first row', async () => {
-    // The 100 rows before the page hold 6 MB, more than a page may.
+  it('still starts at the requested offset after many wide rows', async () => {
     const wide = `SELECT n, s FROM numbers, ${TEXT} WHERE n < 200 ORDER BY n`;
     const { output } = await query(await numbersCanvas(sql), wide, { limit: 50, offset: 100 });
     expect(output.rows.map(({ n }) => n)).toEqual(Array.from({ length: 50 }, (_, i) => 100 + i));
     expect(output.next_offset).toBe(150);
   });
 
-  it('of one long value is refused by name', async () => {
-    const statement = `SELECT string_agg(s, '') AS all FROM numbers, ${TEXT} WHERE n < 100`;
-    const read = await expectTooLarge(
-      { sql: statement },
-      'This row holds 6.1 MB, and one call returns at most 4 MB.',
-    );
-    expect(read).toBeLessThan(20_000);
+  it('keeps a single long value whole on both surfaces', async () => {
+    const statement = `SELECT string_agg(s, '') AS combined FROM numbers, ${TEXT} WHERE n < 100`;
+    const { output, text } = await query(await numbersCanvas(sql), statement);
+    const combined = digits.repeat(100);
+    expect(output.rows[0]?.combined === combined).toBe(true);
+    expect(output.next_offset).toBeUndefined();
+    expect(text.includes(combined)).toBe(true);
   });
 
-  it('counts the values of lists and structs, and the names of columns', async () => {
-    const list = `SELECT n, l FROM numbers, (SELECT list(n) AS l FROM numbers) ORDER BY n`;
-    await expectTooLarge(
-      { limit: 100, sql: list },
-      'These 100 rows hold 7.3 MB, and one call returns at most 4 MB.',
-    );
-    vi.restoreAllMocks();
+  it('preserves long lists and column names beside null values', async () => {
+    const canvasId = await numbersCanvas(sql);
+    const list = `SELECT n, l FROM numbers, (SELECT list(n ORDER BY n) AS l FROM numbers) ORDER BY n`;
+    const page = await query(canvasId, list, { limit: 100 });
+    expect(page.output.rows).toHaveLength(100);
+    expect(page.output.rows.at(-1)?.l).toEqual(values);
+    expect(page.text.includes(digits)).toBe(true);
     const name = 'n'.repeat(9_000);
-    await expectTooLarge(
-      { limit: 1_000, sql: `SELECT NULL AS "${name}" FROM numbers` },
-      'These 1,000 rows hold 9 MB, and one call returns at most 4 MB.',
-    );
+    const { output, text } = await query(canvasId, `SELECT NULL AS "${name}" FROM numbers`, {
+      limit: 1_000,
+    });
+    expect(output.columns).toEqual([name]);
+    expect(output.rows).toHaveLength(1_000);
+    expect(output.rows.every((row) => row[name] === null)).toBe(true);
+    expect(text).toContain(name);
   });
 
-  it('works as the recovery says', async () => {
+  it('can also select just the start of a long value', async () => {
     const short = `SELECT n, left(s, 200) AS s FROM numbers, ${TEXT} ORDER BY n`;
     const { output } = await query(await numbersCanvas(sql), short, { limit: 1_000 });
     expect(output.rows).toHaveLength(1_000);
@@ -299,7 +277,7 @@ describe('a page', () => {
     const page = { limit: 1_000 };
     const { output } = await query(canvas_id, `SELECT * FROM ${awards_table} ORDER BY id`, page);
     expect(output.rows).toHaveLength(1_000);
-    expect(output.columns).toHaveLength(29);
+    expect(output.columns).toHaveLength(30);
     expect(output.next_offset).toBe(1_000);
     expect(output.rows.map(({ id }) => id)).toEqual(
       Array.from({ length: 1_000 }, (_, index) => String(2_400_000 + index)),
@@ -319,6 +297,7 @@ describe('a page', () => {
       message: 'This SELECT returns more than 500 columns, the most one call returns.',
     });
     expect(unescapeMarkdown(text)).toContain(error.message);
+    expect(unescapeMarkdown(text)).toContain(RECOVERY);
     expect(sent().map((statement) => statement.split(' ')[0])).toEqual(['SELECT', 'DESCRIBE']);
   });
 });

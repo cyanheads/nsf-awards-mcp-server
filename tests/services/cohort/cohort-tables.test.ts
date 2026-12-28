@@ -106,6 +106,7 @@ describe('the awards table', () => {
         awardee_kind: 'organization',
         awardee_state: 'WA',
         awardee_uei: 'ABCDEFGHJKL1',
+        awardee_parent_uei: 'ABCDEFGHJKL2',
         directorate: 'GEO',
         division: 'OCE',
         division_code: '06040000',
@@ -145,7 +146,7 @@ describe('the awards table', () => {
       terminated: false,
       title: 'Untitled',
     });
-    expect(Object.keys(row)).toHaveLength(29);
+    expect(Object.keys(row)).toHaveLength(30);
   });
 
   it('has the same types when the first rows are all NULL', async () => {
@@ -167,6 +168,7 @@ describe('the awards table', () => {
       'awardee VARCHAR',
       'awardee_kind VARCHAR',
       'awardee_uei VARCHAR',
+      'awardee_parent_uei VARCHAR',
       'awardee_state VARCHAR',
       'awardee_country VARCHAR',
       'performance_site VARCHAR',
@@ -316,7 +318,7 @@ describe('money', () => {
 describe('a person', () => {
   it('has a state and a name, and no city, district, or UEI', async () => {
     const tables = await staged([
-      rawFellow({ id: '2400001' }),
+      rawFellow({ id: '2400001', parentUeiNumber: 'ABCDEFGHJKL2' }),
       rawFellow({ id: '2400002', perfLocation: 'Fellowships' }),
       rawFellow({
         id: '2400003',
@@ -327,7 +329,7 @@ describe('a person', () => {
     ]);
     const rows = await rowsOf(
       tables,
-      `SELECT awardee, awardee_kind, awardee_uei, awardee_state, awardee_country, performance_site, performance_state, performance_district, program_officer FROM ${tables.awardsTable} ORDER BY id`,
+      `SELECT awardee, awardee_kind, awardee_uei, awardee_parent_uei, awardee_state, awardee_country, performance_site, performance_state, performance_district, program_officer FROM ${tables.awardsTable} ORDER BY id`,
     );
     const fellow = {
       awardee: 'Marisol Vantongeren',
@@ -335,6 +337,7 @@ describe('a person', () => {
       awardee_kind: 'person',
       awardee_state: 'VT',
       awardee_uei: null,
+      awardee_parent_uei: null,
       performance_district: null,
       program_officer: 'Morgan Tellier',
     };
