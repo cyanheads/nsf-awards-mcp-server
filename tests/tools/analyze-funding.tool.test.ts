@@ -280,7 +280,7 @@ describe('awards from before 1976', () => {
 describe('a notice', () => {
   const WHOLE_LIFE =
     'Date filters choose awards, not dollars, so these totals are the whole-life money of the awards chosen.';
-  const UNDERCOUNTS = `${WHOLE_LIFE} Years in by_obligation_year are undercounts, because other awards got money in them too. For all the money of one fiscal year, send fiscal_year in place of every date filter and status. For several years, send the first day of the first one as expiration_date_from (2024-10-01 for fiscal 2025) and no other date filter or status.`;
+  const UNDERCOUNTS = `${WHOLE_LIFE} Years in by_obligation_year can be undercounts because other awards may have received money in those years. For one year, send fiscal_year in place of date filters and status. For a trend, send the first day of the first year as expiration_date_from (2024-10-01 for fiscal 2025) and no other date filter or status.`;
   const NO_FELLOWS =
     'Awards to individuals, such as fellowships, are left out, because NSF often files them under a home address.';
   const CUT = 'Some lists have more rows: call again with this cursor and top_offset 10.';
@@ -300,7 +300,7 @@ describe('a notice', () => {
     );
   });
 
-  it('says that collaborative awards make fewer projects than awards without double-counting dollars', async () => {
+  it('qualifies the project count only when the set could contain partners', async () => {
     const paced = nsfSends(nsf, [
       rawAward({
         ...worth(50),
@@ -322,7 +322,9 @@ describe('a notice', () => {
     expect(output.collaborative_awards).toBe(2);
     expect(text).toContain('**Collaborative awards:** 2');
     expect(output.notice).toMatch(/2 awards carry a collaborative title\./);
-    expect(output.notice).toMatch(/fewer than awards/);
+    expect(output.notice).toMatch(
+      /If partner awards are in this set, projects are fewer than awards/,
+    );
     expect(output.notice).toMatch(/dollars are not counted twice/);
     expect(unescapeMarkdown(text)).toContain(output.notice ?? '');
 
@@ -335,7 +337,9 @@ describe('a notice', () => {
     ];
     const single = await analyze({ aln: '47.050' });
     expect(single.output.collaborative_awards).toBe(1);
-    expect(single.output.notice).toMatch(/1 award carries a collaborative title\./);
+    expect(single.text).toContain('**Collaborative awards:** 1');
+    expect(single.output.notice ?? '').not.toContain('collaborative');
+    expect(single.text).not.toContain('fewer than awards');
 
     paced.awards = [
       rawAward({ ...worth(20), id: '2400003', title: 'A Collaborative-Learning Framework' }),
@@ -464,23 +468,37 @@ describe('a notice', () => {
     ['2024-10-02', 2026],
     ['2024-12-31', 2026],
     ['2025-01-01', 2026],
-  ])('names the first whole year for expiration_date_from %s alone: %i', async (date, year) => {
-    nsfSends(nsf, rawAwards(3));
-    const whole = `${WHOLE_LIFE} by_obligation_year is complete from fiscal ${year} on; earlier years are undercounts, because awards that expired before ${date} got money in them too.`;
-    for (const status of [undefined, 'any', 'terminated'] as const)
-      expect(await noticeOf({ expiration_date_from: date, status })).toContain(whole);
-  });
+  ])(
+    'qualifies the trend after expiration_date_from %s, starting in fiscal %i',
+    async (date, year) => {
+      nsfSends(nsf, rawAwards(3));
+      for (const status of [undefined, 'any', 'terminated'] as const) {
+        const notice = await noticeOf({ expiration_date_from: date, status });
+        expect(notice).toContain(
+          `${WHOLE_LIFE} From fiscal ${year} on, by_obligation_year can still omit`,
+        );
+        expect(notice).toContain('after the recorded expiration date');
+        expect(notice).toContain('money NSF does not split by year (unallocated_amount)');
+        expect(notice).toContain(
+          `Earlier years are undercounts because awards that expired before ${date}`,
+        );
+        expect(notice).toContain('replace expiration_date_from with fiscal_year');
+        expect(notice).not.toMatch(/is complete|in full/);
+      }
+    },
+  );
 
   it.each([
-    ['1978-10-01', 'from fiscal 1980 on; earlier years are undercounts, because NSF lacks'],
-    ['1950-01-01', 'from fiscal 1980 on; earlier years are undercounts, because NSF lacks'],
-    ['1979-09-30', 'from fiscal 1980 on; earlier years are undercounts, because awards that'],
-    ['1979-10-01', 'from fiscal 1980 on; earlier years are undercounts, because awards that'],
-    ['1980-10-01', 'from fiscal 1981 on; earlier years are undercounts, because awards that'],
-  ])('calls no year before fiscal 1980 whole, for expiration_date_from %s', async (date, claim) => {
+    ['1978-10-01', 1980, 'NSF lacks'],
+    ['1950-01-01', 1980, 'NSF lacks'],
+    ['1979-09-30', 1980, 'awards that'],
+    ['1979-10-01', 1980, 'awards that'],
+    ['1980-10-01', 1981, 'awards that'],
+  ] as const)('starts the trend no earlier than fiscal 1980 for %s', async (date, year, why) => {
     nsfSends(nsf, rawAwards(3));
     const notice = await noticeOf({ expiration_date_from: date });
-    expect(notice).toContain(`by_obligation_year is complete ${claim}`);
+    expect(notice).toContain(`From fiscal ${year} on, by_obligation_year can still omit`);
+    expect(notice).toContain(`Earlier years are undercounts because ${why}`);
   });
 
   it.each<AnalysisInput>([

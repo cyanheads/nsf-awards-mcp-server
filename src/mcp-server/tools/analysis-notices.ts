@@ -75,8 +75,8 @@ export function finishedNotices(cohort: Cohort, breakdowns: Breakdowns): Notices
     datesNotice(applied),
     coFunded.awardCount > 0 &&
       `${count(coFunded.awardCount)} of these awards (${compactDollars(coFunded.cents / 100)}) ${coFunded.awardCount === 1 ? 'is' : 'are'} managed by another program and only co-funded by ${isOneProgram(applied) ? 'this one' : 'the ones in programs'}; by_program shows them.`,
-    collaborativeAwards > 0 &&
-      `${collaborativeAwards === 1 ? '1 award carries' : `${count(collaborativeAwards)} awards carry`} a collaborative title. NSF funds each institution on a collaborative project as a separate award, so projects are fewer than awards; dollars are not counted twice.`,
+    collaborativeAwards > 1 &&
+      `${count(collaborativeAwards)} awards carry a collaborative title. If partner awards are in this set, projects are fewer than awards. Each institution has its own award, so dollars are not counted twice.`,
     undatedCount > 0 && `${awards(undatedCount)} missing from by_award_year, having no award date.`,
     cohort.isOffCount &&
       `NSF's list changed or its count was off while this was read: ${count(shown.awardsRead)} of ${count(shown.total)} awards were read.`,
@@ -109,12 +109,8 @@ function yearNotices(
 }
 
 /**
- * Which years of `by_obligation_year` hold all their money, given the filters that go by date. An
- * award gets none in a fiscal year that begins after it expired, so `expiration_date_from` alone
- * leaves nothing out of the years from then on. NSF lacks the expiration date of dozens of awards
- * with money in the years before fiscal 1980, and only of a few since. Any other date can leave out
- * more: NSF adds money more than six years after some awards are made, and to some before their own
- * date.
+ * An expiration cutoff is useful for trends, but it misses awards NSF dates as expired before
+ * their obligations. Only a fiscal_year read includes a second set for these awards.
  */
 function datesNotice(applied: AppliedFilters): string | false {
   const from = applied.expiration_date_from;
@@ -133,13 +129,13 @@ function datesNotice(applied: AppliedFilters): string | false {
   const lead =
     'Date filters choose awards, not dollars, so these totals are the whole-life money of the awards chosen.';
   if (leavesOutMore || from === undefined)
-    return `${lead} Years in by_obligation_year are undercounts, because other awards got money in them too. For all the money of one fiscal year, send fiscal_year in place of every date filter and status. For several years, send the first day of the first one as expiration_date_from (2024-10-01 for fiscal 2025) and no other date filter or status.`;
-  const firstCovered = fiscalYearOf(from) + (from.endsWith('-10-01') ? 0 : 1);
+    return `${lead} Years in by_obligation_year can be undercounts because other awards may have received money in those years. For one year, send fiscal_year in place of date filters and status. For a trend, send the first day of the first year as expiration_date_from (2024-10-01 for fiscal 2025) and no other date filter or status.`;
+  const firstYear = fiscalYearOf(from) + (from.endsWith('-10-01') ? 0 : 1);
   const why =
-    firstCovered < FIRST_DATED_YEAR
+    firstYear < FIRST_DATED_YEAR
       ? 'NSF lacks the expiration date of dozens of awards that got money in them'
       : `awards that expired before ${from} got money in them too`;
-  return `${lead} by_obligation_year is complete from fiscal ${Math.max(firstCovered, FIRST_DATED_YEAR)} on; earlier years are undercounts, because ${why}. To break down one year in full, send fiscal_year instead.`;
+  return `${lead} From fiscal ${Math.max(firstYear, FIRST_DATED_YEAR)} on, by_obligation_year can still omit money committed after the recorded expiration date and money NSF does not split by year (unallocated_amount). Earlier years are undercounts because ${why}. For one year, replace expiration_date_from with fiscal_year.`;
 }
 
 /** The first fiscal year whose awards nearly all have an expiration date at NSF. */

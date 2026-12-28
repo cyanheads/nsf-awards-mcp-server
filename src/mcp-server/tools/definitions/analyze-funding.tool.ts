@@ -154,10 +154,10 @@ const OutputSchema = z.object({
     .number()
     .optional()
     .describe(
-      'Totaled awards whose title carries an NSF collaborative marker. NSF funds each institution on a collaborative project as a separate award, so projects are fewer than awards.',
+      'Totaled awards with a collaborative title. Each partner gets a separate award. The title alone cannot tell you whether another partner is in this set.',
     ),
   by_obligation_year: yearTotals(
-    'Money by the year NSF committed it. With fiscal_year, that year alone.',
+    'Money by the year NSF committed it. Date filters can omit awards. Money without a yearly split is excluded. With fiscal_year, that year alone.',
   ),
   by_award_year: yearTotals(
     'Money by the year of the award date, whenever it was committed. With fiscal_year, only the money of that year.',
@@ -219,7 +219,7 @@ type Output = z.infer<typeof OutputSchema>;
 export const analyzeFundingTool = tool(NAME, {
   title: 'Total NSF funding',
   description:
-    'Total NSF money for a set of awards, break it down by fiscal year, directorate, division, program, awardee, state, and award type, and list the largest awards. Takes the nsf_search_awards filters and fiscal_year, and needs at least one of them. It reads every matching award, up to 25,000, and one call can take most of a minute. A large set takes several calls: until the last, each returns complete: false with a cursor and no totals; call again with that cursor to continue. Figures are the whole-life money of the chosen awards, and date filters choose awards, not dollars. For the money of one fiscal year, such as which institutions got the most in 2025, send fiscal_year instead of a date filter; every figure then counts that year alone. For a trend over several years, set expiration_date_from to the first day of the first one (2020-10-01 for fiscal 2021), leave out every other date filter and status, and read by_obligation_year. Figures are net of money NSF took back, so a past year can be lower than first reported. An obligation is money committed, not spent.',
+    'Total NSF funding by fiscal year, directorate, division, program, awardee, state and award type, and list the largest awards. Supply at least one nsf_search_awards filter or fiscal_year. Reads up to 25,000 matching awards. A call can take most of a minute. While complete is false, send the cursor again to continue. Totals appear only when the read finishes. Date filters select awards and count their lifetime funding. For one year, send fiscal_year instead. It counts money committed that year and reports unsplit_awards separately. For a trend, set expiration_date_from to the first day of the first year (2020-10-01 for fiscal 2021), omit other date filters and status, and read by_obligation_year. This can miss commitments after recorded expiration and money without a yearly split. Obligations are commitments, not spending. Figures are net of money NSF took back, so past totals can fall.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   input: z.object({
     ...awardFilterShape,

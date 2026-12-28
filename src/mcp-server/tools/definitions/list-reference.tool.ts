@@ -4,6 +4,7 @@
  */
 
 import { type Context, tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline, markdown } from '@cyanheads/mcp-ts-core/utils';
 import type { AwardDetail } from '@/services/nsf/award-mapper.js';
 import { plainLetters } from '@/services/nsf/fold-name.js';
@@ -94,6 +95,8 @@ const QUERY_EXAMPLES: ReadonlyArray<{ meaning?: string; query: string }> = [
   { query: 'climate or ocean' },
   { query: 'climate OR ocean NOT policy' },
   { query: 'NOT policy' },
+  { query: 'ice AND ...' },
+  { query: 'ice NOT and snow' },
   { query: '-computing' },
   { query: 'nano-*' },
 ];
@@ -101,11 +104,11 @@ const QUERY_EXAMPLES: ReadonlyArray<{ meaning?: string; query: string }> = [
 /** Fields of an award record. */
 const AWARD_FIELDS = {
   obligated_amount:
-    "Dollars NSF has committed so far, not dollars spent. The smaller of NSF's reported total and the sum of its fiscal-year lines, because the reported total often keeps money NSF later took back. Absent when NSF gives no figure that can be read.",
+    'Dollars NSF has committed so far, not dollars spent. The yearly sum accounts for money NSF took back. It also applies when it exceeds the reported total by no more than rounding allows. A larger excess or missing lines leave the reported total without a yearly split. Absent when no figure can be read.',
   reported_obligated:
-    "NSF's own total, which can keep money it took back. min_obligated, max_obligated, and the size counts compare this figure, not obligated_amount.",
+    "NSF's own total, which can keep money it took back. min_obligated, max_obligated and size facets use this figure. Search shows it only when it differs from obligated_amount. It appears whenever available in full records and SQL tables.",
   obligations_by_fiscal_year:
-    "Dollars committed in each federal fiscal year, which runs October through September and is named for the year it ends. A year is negative when NSF took back more than it committed. Empty when NSF's yearly lines are missing or add to more than its total.",
+    "Dollars committed in each federal fiscal year, which runs October through September and is named for the year it ends. A year is negative when NSF took back more than it committed. Empty when yearly lines are missing or their sum exceeds NSF's total by more than rounding allows.",
   estimated_total:
     'Dollars NSF expected the award to reach when it made it. Supplements can take obligated_amount past it. Absent when NSF gives none.',
   award_date: 'Day NSF made the award. Absent on most awards from before 1976.',
@@ -122,11 +125,11 @@ const AWARD_FIELDS = {
 /** Fields of an analysis. */
 const ANALYSIS_FIELDS = {
   fiscal_year:
-    'Sent to nsf_analyze_funding, it makes every figure count only the money NSF committed in that federal fiscal year, October through September, and only the awards that got some. An award whose additions and cuts in that year cancel out is not counted. It goes from 1978, because earlier records are incomplete, to the year in progress, which is not final.',
+    'In nsf_analyze_funding, totals and breakdowns count only money NSF committed in that federal fiscal year, October through September. Awards with a zero net for the year are excluded. See unsplit_awards for money without a year. Choose from 1978, because earlier records are incomplete, to the year in progress, which is not final.',
   obligated_total:
     'obligated_amount added up over the chosen awards. Date filters choose awards, not dollars, so this is their whole-life money. With fiscal_year, only what NSF committed in that year.',
   by_obligation_year:
-    'Dollars of the chosen awards by the fiscal year NSF committed them. Date filters can leave out awards with money in a year. For all the money of one year, send fiscal_year and no date filter. For a trend over several, send the first day of the first year as expiration_date_from and no other date filter or status, because awards get almost no money in a year that begins after they expire.',
+    'Dollars of the chosen awards by the fiscal year NSF committed them. Date filters can omit awards. For one year, send fiscal_year and no date filter. For a trend, send the first day of the first year as expiration_date_from and no other date filter or status. This can miss commitments recorded after expiration and money without a yearly split (unallocated_amount).',
   by_award_year:
     'Dollars of the awards made in each fiscal year, whenever the money was committed. With fiscal_year, only what was committed in that year.',
   unallocated_amount:
@@ -136,7 +139,7 @@ const ANALYSIS_FIELDS = {
   largest_awards:
     'The awards with the most of the money in obligated_total, largest first, and equal ones by award number. The list ends at 500 awards; awards_totaled counts them all. An award to an individual has no awardee here.',
   collaborative_awards:
-    'Totaled awards whose title carries an NSF collaborative marker, such as Collaborative Research:. NSF funds each institution on a collaborative project as a separate award, so projects are fewer than awards; dollars are not counted twice.',
+    'Totaled awards with a collaborative title. If partner awards are in the set, projects are fewer than awards. Each institution has its own award, so dollars are not counted twice.',
 };
 
 const WITHHELD = {
@@ -152,7 +155,7 @@ const COVERAGE = {
   'Money committed, not spent':
     'USAspending has what was paid. It files a grant under its award number, as in ASST_NON_1420634_049.',
   'Collaborative awards':
-    'NSF funds each institution on a collaborative project as a separate award, usually under one title, so projects are fewer than awards while dollars are not counted twice. NSF does not link partner awards; to find partners, search the title in quotes with title_only: true.',
+    'NSF funds each institution on a collaborative project separately, usually under one title. If partner awards occur together, projects are fewer than awards. NSF does not link partners. Search the title in quotes with title_only: true to look for them.',
   'Awards before 1976':
     'Most, about 111,000, have only a title, awardee, state, amount, and start and expiration dates. Filters on award date, award type, person, program, directorate, division, country, or place of performance miss them; choose them by start_date_to, such as 1975-12-31.',
   'Awards before 1990':
@@ -229,6 +232,25 @@ function searchable(text: string): string {
   return plainLetters(text).toLowerCase().replaceAll('&', ' and ').replaceAll(',', ' ');
 }
 
+const QUOTES = new Map([
+  ['"', '"'],
+  ["'", "'"],
+  ['“', '”'],
+  ['‘', '’'],
+  ['«', '»'],
+  ['‹', '›'],
+]);
+
+/** Splitting only the filter finds both spaced and dashed names while leaving literal dashes searchable. */
+function filterWords(text: string): string[] {
+  const phrase =
+    text.length >= 2 && QUOTES.get(text.charAt(0)) === text.at(-1) ? text.slice(1, -1) : text;
+  return searchable(phrase)
+    .replace(/(?<=[\p{L}\p{N}])[\s\p{Pd}]+(?=[\p{L}\p{N}])/gu, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
 // --- Tool ----------------------------------------------------------------------------------------
 
 /** One column for each field of an entry. */
@@ -250,7 +272,9 @@ export const listReferenceTool = tool('nsf_list_reference', {
     contains: z
       .string()
       .optional()
-      .describe('Keep entries that hold all of these words, in any order.'),
+      .describe(
+        'Keep entries that hold all these words in any order. Outer quotes are optional. Commas and dashes between words separate them.',
+      ),
   }),
   output: z.object({
     topic: z.enum(TOPICS).describe('Topic explained.'),
@@ -260,12 +284,23 @@ export const listReferenceTool = tool('nsf_list_reference', {
     notice: z.string().optional().describe('What to know about this list, or to try next.'),
   },
 
+  errors: [
+    {
+      reason: 'invalid_filter',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'contains has no terms after removing outer quotes and commas.',
+      recovery: 'Send a search term or omit contains to list the whole topic.',
+    },
+  ],
+
   async handler({ contains = '', topic }, ctx) {
+    const filter = contains.trim();
+    const words = filterWords(filter);
+    if (filter && words.length === 0) throw ctx.fail('invalid_filter');
     const list =
       topic === 'organizations'
         ? await listOrganizations(ctx)
         : { entries: FIXED_TOPICS[topic], notice: undefined };
-    const words = searchable(contains).split(/\s+/).filter(Boolean);
     const entries = list.entries.filter((entry) => {
       const text = textOf(entry);
       return words.every((word) => text.includes(word));

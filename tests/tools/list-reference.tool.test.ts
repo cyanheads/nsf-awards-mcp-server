@@ -301,6 +301,8 @@ describe('query_syntax', () => {
     ['nano-*', /wildcard/],
     ['-computing', /hyphen/],
     ['NOT policy', /leave out/],
+    ['ice AND ...', /missing a word/],
+    ['ice NOT and snow', /missing a word/],
   ])('shows %s as refused, and why', async (query, why) => {
     const { entry } = await list('query_syntax');
     expect(entry(query)?.details).toMatch(/^Refused: /);
@@ -331,8 +333,8 @@ describe('query_syntax', () => {
         expect(queriesTo(nsf, AWARDS).at(-1)?.Keyword).toBe(sent);
       }
     }
-    expect(refusals).toBe(4);
-    expect(queriesTo(nsf, AWARDS)).toHaveLength(output.entries.length - 4);
+    expect(refusals).toBe(6);
+    expect(queriesTo(nsf, AWARDS)).toHaveLength(output.entries.length - 6);
   });
 });
 
@@ -349,17 +351,20 @@ describe('fields', () => {
   });
 
   it.each([
-    ['obligated_amount', /not dollars spent.*smaller of NSF's reported total and the sum of its/],
-    ['reported_obligated', /min_obligated, max_obligated/],
-    ['obligations_by_fiscal_year', /October through September/],
+    [
+      'obligated_amount',
+      /not dollars spent.*yearly sum.*rounding.*reported total without a yearly split/,
+    ],
+    ['reported_obligated', /min_obligated, max_obligated.*Search.*differs.*full records and SQL/],
+    ['obligations_by_fiscal_year', /October through September.*exceeds.*rounding/],
     ['active', /expiration_date.*not started is active/],
     ['terminated', /can still show the full award\. Reinstated awards/],
     [
       'by_obligation_year',
-      /by the fiscal year NSF committed them.*one year, send fiscal_year and no date filter.*first day of the first year as expiration_date_from and no other date filter/,
+      /by the fiscal year NSF committed them.*one year, send fiscal_year and no date filter.*first day of the first year as expiration_date_from and no other date filter.*after expiration.*unallocated_amount/,
     ],
     ['by_award_year', /awards made in each fiscal year, whenever the money was committed/],
-    ['fiscal_year', /every figure count only the money NSF committed in that .*from 1978/],
+    ['fiscal_year', /money NSF committed in that .*unsplit_awards.*from 1978/],
     [
       'obligated_total',
       /their whole-life money\. With fiscal_year, only what NSF committed in that/,
@@ -367,7 +372,10 @@ describe('fields', () => {
     ['unallocated_amount', /With by_obligation_year it adds to obligated_total.*unsplit_awards/],
     ['unsplit_awards', /whole-life dollars.*in no other figure/],
     ['largest_awards', /largest first.*ends at 500 awards.*individual has no awardee/],
-    ['collaborative_awards', /collaborative.*fewer than awards.*dollars are not counted twice/],
+    [
+      'collaborative_awards',
+      /collaborative.*If partner awards.*fewer than awards.*dollars are not counted twice/,
+    ],
     [
       'awardee.kind',
       /city of a person is withheld.*host institution \(name only in search rows and SQL; with state and country in full records\)/,
@@ -407,7 +415,7 @@ describe('coverage', () => {
     /before 1990/i,
     /public domain/,
     /Courtesy: U\.S\. National Science Foundation/,
-    /collaborative.*fewer than awards.*title_only/i,
+    /collaborative.*if partner awards.*fewer than awards.*title_only/i,
   ])('speaks of %s', async (what) => {
     const { output } = await list('coverage');
     expect(output.entries.map(({ details, value }) => `${value}: ${details}`).join('\n')).toMatch(
@@ -453,11 +461,68 @@ describe('coverage', () => {
 });
 
 describe('contains', () => {
+  it.each([',,,', '""', '“ , ”', "''", '‘   ’'])(
+    'refuses %j before reading organizations',
+    async (contains) => {
+      const result = await succeed(() =>
+        runToolContract(listReferenceTool, { contains, topic: 'organizations' }),
+      );
+      expect(nsf.requests).toHaveLength(0);
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.ValidationError,
+          data: {
+            reason: 'invalid_filter',
+            recovery: { hint: expect.stringContaining('omit contains') },
+          },
+        },
+      });
+      const plain = unescapeMarkdown(textOf(result));
+      expect(plain).toContain('invalid_filter');
+      expect(plain).toContain('omit contains');
+    },
+  );
+
+  it.each<[Topic, string, string]>([
+    ['award_types', '“Fellowship Award”', 'Fellowship Award'],
+    ['award_types', '"contract‑boa/task order"', 'Contract-BOA/Task Order'],
+    ['award_types', 'Contract BOA/Task Order', 'Contract-BOA/Task Order'],
+    ['award_types', '“Contract — BOA/Task Order”', 'Contract-BOA/Task Order'],
+    ['award_types', 'Contract--BOA', 'Contract-BOA/Task Order'],
+    ['award_types', '‘FÉLLOWSHIP—award’', 'Fellowship Award'],
+    ['assistance_listings', "'social–behavioral, & economic'", '47.075'],
+    ['assistance_listings', '«Trans‐NSF»', '47.082'],
+    ['fields', '"estimated_total"', 'estimated_total'],
+    ['organizations', '“mps–core”', '03200000'],
+    ['organizations', '"MPS – Core"', '03200000'],
+    ['organizations', 'MPS –Core', '03200000'],
+    ['organizations', 'MPS– Core', '03200000'],
+    ['organizations', 'MPS\u00a0– - Core', '03200000'],
+  ])('matches pasted %s words in %j', async (topic, contains, value) => {
+    nsf.answerAll(ORGANIZATIONS, () => Response.json({ '03200000': 'MPS - MPS Core' }));
+    const { text, values } = await list(topic, contains);
+    expect(values).toEqual([value]);
+    expect(text).toContain(value);
+  });
+
+  it.each<[Topic, string, string[]]>([
+    ['award_types', '-', ['Contract-BOA/Task Order']],
+    ['award_types', 'Contract,Order', ['Contract-BOA/Task Order']],
+    ['assistance_listings', '47.049', ['47.049']],
+    ['query_syntax', '-computing', ['-computing']],
+    ['query_syntax', 'nano-*', ['nano-*']],
+    ['query_syntax', '*', ['climat*', 'nano-*']],
+    ['query_syntax', '?', ['wom?n', 'dark matter?', 'self-assembly?', 'nano-*']],
+  ])('keeps literal matches in %s for %j', async (topic, contains, values) => {
+    expect((await list(topic, contains)).values).toEqual(values);
+  });
+
   it.each<[Topic, string, string[]]>([
     ['award_types', 'agreement CONTRACT interagency', ['Contract Interagency Agreement']],
     ['assistance_listings', '47.08 inactive office', ['47.080', '47.081']],
     ['assistance_listings', 'social behavioral & economic', ['47.075']],
-    ['fields', 'unallocated', ['unallocated_amount']],
+    ['fields', 'unallocated', ['by_obligation_year', 'unallocated_amount']],
+    ['fields', '"unallocated_amount"', ['by_obligation_year', 'unallocated_amount']],
     ['fields', 'collaborative', ['collaborative_awards']],
     ['coverage', 'public domain', ['Reuse and credit']],
     ['coverage', 'collaborative title_only', ['Collaborative awards']],
