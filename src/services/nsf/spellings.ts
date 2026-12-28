@@ -78,6 +78,21 @@ export function withoutOkina(text: string): string {
 }
 
 /**
+ * Institution filters take a single spelling. Only join vowels in a word that uses Hawaiian
+ * letters and ends in a vowel. A keyword search can ask for both spellings instead.
+ */
+export function institutionApostrophes(plain: string): string {
+  const joined = plain.replace(/[\p{L}'‘’]+/gu, (word) => {
+    if (/^[aeiouhklmnpwʻ'‘’]*[aeiou]$/i.test(word)) return withoutOkina(word);
+    return word
+      .replace(/(?<=[aeiou])ʻ(?=[aeiou])/gi, "'")
+      .replaceAll('ʻ', '')
+      .replace(/(?<!\p{L})‘(?=[aeiou])/giu, '');
+  });
+  return straightApostrophes(joined);
+}
+
+/**
  * A value without double quotes, which this server adds itself where NSF needs them. NSF splits a
  * quoted surname into separate words, so `"De La Cruz"` would match every De, La, and Cruz.
  */

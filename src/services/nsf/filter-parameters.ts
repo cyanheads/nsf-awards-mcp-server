@@ -55,6 +55,9 @@ export function toParameters(applied: AppliedFilters): NormalizedFilters['parame
   add('program_officer', quoted(applied.program_officer), 'poName', { name: 'sign_blck_name' });
   add('awardee_name', quoted(applied.awardee_name), 'awardeeName', { name: 'organization' });
   add('awardee_uei', applied.awardee_uei, 'ueiNumber', { name: 'inst.org_uei_num' });
+  add('awardee_parent_uei', applied.awardee_parent_uei, 'parentUeiNumber', {
+    name: 'inst.org_prnt_uei_num',
+  });
   const countries = applied.awardee_country && countryCodes(applied.awardee_country);
   add('awardee_country', countries, 'awardeeCountryCode', { name: 'inst.ctry_code' });
   const states = applied.awardee_states?.flatMap(filedStates).join(',');

@@ -1157,6 +1157,57 @@ describe('a performance site', () => {
 
 describe('a publication', () => {
   it.each([
+    ', doi: 10.5555/Reef.12.',
+    'DOI, 10.5555/reef.12',
+    '10.5555/reef.12,doi,10.5555/REEF.12',
+    'https://doi.org/ 10.5555/reef.12',
+    'https:// doi.org/10.5555/reef.12',
+    'DOI.org/ 10.5555/reef.12.',
+    ' . , ; : ? / { ( [ = DOI= HTTP://www.doi.org/ DOI: 10.5555/reef.12])}',
+    '10.5555/reef.12?ref=PDF.',
+    '10.5555/reef.12#sthash.8C2HnV7X.dpuf',
+    '10.5555/REEF.1210.5555/reef.12',
+    '10.5555/reef.12];.?ref=pdf#sthash.a-b_C.dpuf. (in press)',
+    '10.5555/reef.12,doi:10.5555/REEF.12, https://doi.org/10.5555/reef.12.',
+  ])('normalizes one distinct DOI from %s', (dgtlObjId) => {
+    const cited = publication({ dgtlObjId });
+    expect(cited?.doi).toBe('10.5555/reef.12');
+    expect(cited).not.toHaveProperty('additional_dois');
+    expect(cited?.other_identifier).toBeUndefined();
+  });
+
+  it('keeps distinct DOIs in source order, including balanced punctuation', () => {
+    const dgtlObjId =
+      '10.5555/A,b,10.5555/Z[1]];, doi=10.5555/z[1], https://dx.doi.org/ 10.5555/C{d})';
+    expect(publication({ dgtlObjId })).toMatchObject({
+      doi: '10.5555/a,b',
+      additional_dois: ['10.5555/z[1]', '10.5555/c{d}'],
+    });
+  });
+
+  it('stops before a trailing note after an incomplete DOI', () => {
+    const cited = publication({ dgtlObjId: '10.5555/a,10.9999/ (note)' });
+    expect(cited?.doi).toBe('10.5555/a,10.9999/');
+    expect(cited).not.toHaveProperty('additional_dois');
+  });
+
+  it.each([
+    '10.5555/a,b',
+    '10.5555/a,10.9999/',
+    '10.5555/a,10.999/b',
+    '10.5555/a,10.1234567890/b',
+    '10.5555/a[b]{c}(d)',
+    '10.5555/(sici)1097-4571(1999)50:1<3::aid-reef2>3.0.co;2-#',
+    '10.5555/a?ref=pdfx#fig',
+    '10.5555/a#sthash.token.dpuf-more',
+    '10.5555/a10.5555/b',
+  ])('preserves punctuation inside %s', (doi) => {
+    const cited = publication({ dgtlObjId: doi });
+    expect(cited?.doi).toBe(doi);
+    expect(cited).not.toHaveProperty('additional_dois');
+  });
+
+  it.each([
     ['bare', '10.5555/Reef.12'],
     ['a doi: prefix', 'doi:10.5555/reef.12'],
     ['a DOI: prefix and a space', 'DOI: 10.5555/reef.12'],
@@ -1181,6 +1232,7 @@ describe('a publication', () => {
 
   it.each([
     ['an ISSN', '0028-0836'],
+    ['an ISSN after a spaced resolver', 'https://doi.org/ 0028-0836'],
     ["a publisher's link", 'https://journals.example.com/reefs/10.5555/12'],
     ['a registrant that is too short', '10.555/reef.12'],
     ['a DOI without a suffix', '10.5555/'],
@@ -1491,7 +1543,11 @@ describe('a summary', () => {
     expect(record.performance_site).toBe('Northfield State University');
     for (const field of ['abstract', 'estimated_total', 'publications'])
       expect(record).not.toHaveProperty(field);
-    expect(record.awardee).not.toHaveProperty('parent_uei');
+    expect(record.awardee.parent_uei).toBe('ABCDEFGHJKL2');
+    expect(AwardSummarySchema.shape.awardee.shape.parent_uei.description).toContain(
+      'awardee_parent_uei',
+    );
+    expect(AwardSummarySchema.shape.reported_obligated.description).toContain('min_obligated');
   });
 
   it('omits program_officer and performance_site when absent or withheld for a fellow', () => {

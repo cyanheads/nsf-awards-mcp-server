@@ -25,6 +25,7 @@ function renderCommon(
       field('Award', award.id),
       field('Type', award.award_type),
       field('Obligated', dollars(award.obligated_amount)),
+      field("NSF's reported total", dollars(award.reported_obligated)),
       field('Active', yesNo(award.active)),
       field('Terminated', yesNo(award.terminated)),
     ]),
@@ -36,6 +37,7 @@ function renderCommon(
     joinFields([
       field('Awardee', `${awardee.name ?? 'not given'} (${about.filter(Boolean).join(', ')})`),
       field('UEI', awardee.uei),
+      field('Parent UEI', awardee.parent_uei),
     ]),
     joinFields([
       field('Managing program', award.managing_program_code),
@@ -71,7 +73,6 @@ export function renderDetail(award: AwardDetail): string {
   const lines = [
     ...renderCommon(award),
     joinFields([
-      field('Parent UEI', award.awardee.parent_uei),
       field(
         'Performance site',
         [site?.name, site?.city, site?.state, site?.country].filter(Boolean).join(', '),
@@ -90,7 +91,6 @@ export function renderDetail(award: AwardDetail): string {
           .map(({ amount, fiscal_year }) => `${fiscal_year}: ${dollars(amount)}`)
           .join('; '),
       ),
-      field("NSF's reported total", dollars(award.reported_obligated)),
       field('Estimated total', dollars(award.estimated_total)),
     ]),
     joinFields([
@@ -130,6 +130,7 @@ function renderPublication(publication: Publication): string {
     publication.volume && `vol. ${publication.volume}`,
     publication.pages && `pp. ${publication.pages}`,
     publication.doi && `doi:${publication.doi}`,
+    ...(publication.additional_dois?.map((doi) => `doi:${doi}`) ?? []),
     publication.other_identifier && `identifier: ${publication.other_identifier}`,
   ]
     .filter(Boolean)

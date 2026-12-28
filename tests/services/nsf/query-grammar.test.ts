@@ -25,6 +25,38 @@ function words(count: number, length = 1): string[] {
 
 describe('rewriteQuery', () => {
   it.each([
+    'permafrost AND ...',
+    'trees and §',
+    'climate AnD +',
+    '(permafrost OR ice) AND ""',
+    'ice and ... AND , OR snow',
+    '((ice OR snow aNd ™)) ocean',
+    'climate NOT AND ocean',
+    'climate NOT and',
+    'climate NOT NOT ＡｎＤ ocean',
+    'climate AND NOT AnD (ice OR snow)',
+  ])('refuses a missing operand within its own branch in %s', (query) => {
+    expect(refusal(query).message).toContain('missing a word');
+  });
+
+  it.each([
+    ['permafrost AND AND microbial', 'permafrost AND microbial'],
+    ['coral and and reef', 'coral AND reef'],
+    ['permafrost AND ... microbial', 'permafrost AND microbial'],
+    ['Research AND : ocean', 'Research AND ocean'],
+    ['ocean AND – policy', 'ocean AND policy'],
+    ['ice AND , snow', 'ice AND snow'],
+    ['permafrost AND NOT microbial', 'permafrost NOT microbial'],
+    ['climate NOT "and"', 'climate NOT "and"'],
+    ['climate NOT or', 'climate NOT or'],
+    ['climate AND ½', 'climate'],
+    ['ice AnD ... (snow OR hail)?', 'ice AND snow OR ice AND hail'],
+    ['ice AND ... self-assembly?', 'ice AND "self-assembly"'],
+  ])('keeps the operand in %s', (query, expected) => {
+    expect(sent(query)).toBe(expected);
+  });
+
+  it.each([
     ['coral reef bleaching', 'coral AND reef AND bleaching'],
     [
       '("machine learning" OR "deep learning") climate',

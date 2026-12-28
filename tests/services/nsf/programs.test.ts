@@ -248,11 +248,7 @@ describe('a name', () => {
       expect(candidates?.map(({ code }) => code).toSorted()).toEqual(['1304', '153000']);
     });
 
-    it.each([
-      [100, 100],
-      [101, 100],
-      [250, 100],
-    ])('lists of %i candidates the first %i and gives the count', async (count, listed) => {
+    it.each([100, 101, 250])('lists all %i candidates and gives the count', async (count) => {
       nsfFindsPrograms(
         nsf,
         'Research',
@@ -262,8 +258,8 @@ describe('a name', () => {
         ]),
       );
       const { candidates, message } = await refused('Research');
-      expect(candidates).toHaveLength(listed);
-      expect(message.match(/\d{6} RESEARCH AREA \d+ \(program\)/g)).toHaveLength(listed);
+      expect(candidates).toHaveLength(count);
+      expect(message.match(/\d{6} RESEARCH AREA \d+ \(program\)/g)).toHaveLength(count);
       expect(message).toMatch(new RegExp(`\\b${count} codes`));
     });
 

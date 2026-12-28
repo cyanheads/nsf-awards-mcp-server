@@ -450,7 +450,28 @@ describe('the breakdowns of a finished set', () => {
 });
 
 describe('filters sent with a cursor', () => {
+  it('keeps campuses separate and sends the parent on both fiscal-year counts and pages', async () => {
+    const expired = { date: '11/01/2024', expDate: '01/01/1900', ueiNumber: 'ABCDEFGHJKL3' };
+    const rows = rawAwards(2, (i) => (i === 0 ? {} : expired));
+    nsfSends(nsf, rows, { isDated: true });
+    const { output, text } = await analyze({
+      awardee_parent_uei: 'abcdefghjkl2',
+      fiscal_year: 2025,
+    });
+    expect(output.obligated_total).toBe(400_000);
+    expect(output.by_awardee?.rows.map(({ key }) => key).sort()).toEqual([
+      'ABCDEFGHJKL1',
+      'ABCDEFGHJKL3',
+    ]);
+    expect(output.applied_filters.awardee_parent_uei).toBe('ABCDEFGHJKL2');
+    expect(unescapeMarkdown(text)).toContain('awardee_parent_uei ABCDEFGHJKL2');
+    const sent = queriesTo(nsf, AWARDS);
+    expect(sent).toHaveLength(4);
+    for (const query of sent) expect(query.parentUeiNumber).toBe('ABCDEFGHJKL2');
+  });
+
   const ORIGINAL: AnalysisInput = {
+    awardee_parent_uei: 'ABCDEFGHJKL2',
     awardee_states: ['WA', 'OR'],
     programs: ['LTER', 'CAREER', '165000'],
     query: 'coral reef',
@@ -460,6 +481,7 @@ describe('filters sent with a cursor', () => {
 
   it.each<[string, AnalysisInput]>([
     ['the same', ORIGINAL],
+    ['a lowercase parent', { awardee_parent_uei: 'abcdefghjkl2' }],
     ['a part of them', { status: 'active' }],
     ['lists in another order', { awardee_states: ['OR', 'WA'] }],
     ['full names of states', { awardee_states: ['Oregon', 'wa'] }],
@@ -476,6 +498,7 @@ describe('filters sent with a cursor', () => {
 
   it.each<[string, AnalysisInput]>([
     ['another value', { awardee_states: ['CA'] }],
+    ['another parent', { awardee_parent_uei: 'X5NKD2NFF2V3' }],
     ['a part of a list', { awardee_states: ['WA'] }],
     ['a longer list', { programs: ['LTER', 'CAREER', '165000', '118100'] }],
     ['a filter that was not there', { aln: '47.050' }],

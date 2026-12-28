@@ -79,10 +79,68 @@ async function searchFailure(input: Input = {}) {
   return { result, text: textOf(result) };
 }
 
+describe('reported obligations', () => {
+  it.each([
+    ['907462', '0', 907_462, 0, '$907,462', '$0'],
+    ['361895', '361894', 361_895, 361_894, '$361,895', '$361,894'],
+    ['376000000', '376000016', 376_000_000, 376_000_016, '$376,000,000', '$376,000,016'],
+    ['0', '0.01', 0, 0.01, '$0', '$0.01'],
+  ] as const)('shows %s alongside %s', async (total, line, reported, net, rawText, netText) => {
+    nsfHolds(nsf, 1, {
+      rowAt: () => rawAward({ fundsObligatedAmt: total, fundsObligated: [`FY 2024 = $${line}`] }),
+    });
+    const { output, text } = await search({ min_obligated: reported, max_obligated: reported });
+    expect(output.awards[0]).toMatchObject({ obligated_amount: net, reported_obligated: reported });
+    const plain = unescapeMarkdown(text);
+    expect(plain).toContain(`**Obligated:** ${netText}`);
+    expect(plain).toContain(`**NSF's reported total:** ${rawText}`);
+    expect(nsf.requests).toHaveLength(1);
+  });
+
+  it.each([
+    ['equal', '500000', 500_000],
+    ['absent', '', 500_000],
+    ['unreadable', 'pending', undefined],
+  ] as const)('omits an %s total and never invents a parent', async (_, total, net) => {
+    nsfHolds(nsf, 1, {
+      rowAt: () => rawAward({ fundsObligatedAmt: total, parentUeiNumber: '' }),
+    });
+    const { output, text } = await search();
+    expect(output.awards[0]?.obligated_amount).toBe(net);
+    expect(output.awards[0]).not.toHaveProperty('reported_obligated');
+    expect(output.awards[0]?.awardee).not.toHaveProperty('parent_uei');
+    expect(text).not.toMatch(/reported total|Parent UEI/);
+    if (net === undefined) expect(text).not.toContain('Obligated:');
+  });
+});
+
 /** NSF's counting service finds this many awards, all of one size. */
 const nsfCounts = (total: number) =>
   nsf.answerAll(REFINE, () => Response.json(countsBody({ sizes: [['3', total]] })));
 const nsfHasNoList = () => nsf.answerAll(ORGANIZATIONS, () => new Response('', { status: 404 }));
+
+it('uses the same parent and direct ID on both routes and checks facet agreement', async () => {
+  const id = 'DMQNDJDHTDG4';
+  const input = { awardee_parent_uei: id.toLowerCase(), awardee_uei: id, facets: true };
+  const matches = nsfHolds(nsf, 1, {
+    rowAt: () => rawAward({ ueiNumber: id, parentUeiNumber: id }),
+  });
+  nsfCounts(1);
+  const { output, text } = await search(input);
+  expect(output.facets?.by_size_band[0]?.count).toBe(1);
+  expect(output.awards[0]?.awardee).toMatchObject({ uei: id, parent_uei: id });
+  expect(text).toContain('**Parent UEI:** DMQNDJDHTDG4');
+  expect(queriesTo(nsf, AWARDS)[0]).toMatchObject({ parentUeiNumber: id, ueiNumber: id });
+  expect(queriesTo(nsf, REFINE)[0]).toMatchObject({
+    'inst.org_prnt_uei_num': id,
+    'inst.org_uei_num': id,
+  });
+  matches.total = 2;
+  const mismatch = await search({ ...input, offset: 2 });
+  expect(mismatch.output.facets).toBeUndefined();
+  expect(mismatch.output.notice).toContain(PAST_THE_END);
+  expect(mismatch.output.notice).not.toContain('awardee.parent_uei');
+});
 
 const NEWEST =
   'Pages in this order can repeat or miss an award. For a complete list, use sort award_number.';
@@ -1139,6 +1197,7 @@ describe('an award', () => {
           country: 'United States',
           kind: 'organization',
           name: 'Northfield State University',
+          parent_uei: 'ABCDEFGHJKL2',
           state: 'WA',
           uei: 'ABCDEFGHJKL1',
         },
@@ -1263,6 +1322,7 @@ describe('content[]', () => {
       award_date_to: '2024-12-31',
       award_type: 'Standard Grant',
       awardee_name: 'Northfield *State* University',
+      awardee_parent_uei: 'ABCDEFGHJKL2',
       awardee_states: ['WA', 'OR'],
       awardee_uei: 'ABCDEFGHJKL1',
       directorate: 'GEO',
@@ -1289,7 +1349,7 @@ describe('content[]', () => {
     const plain = unescapeMarkdown(text);
     const leaves = leavesOf(output);
     // Every filter but the district, which would leave the fellow out, every facet, and a next page.
-    expect(Object.keys(output.applied_filters)).toHaveLength(27);
+    expect(Object.keys(output.applied_filters)).toHaveLength(28);
     expect(Object.values(output.facets ?? {}).every((list) => list.length === 1)).toBe(true);
     expect(output.next_offset).toBe(2);
     for (const { path, value } of leaves) {

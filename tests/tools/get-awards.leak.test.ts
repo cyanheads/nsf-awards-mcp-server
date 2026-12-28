@@ -134,7 +134,12 @@ async function everythingFrom(respond: (request: Request) => Response) {
     JSON.stringify((ctx.log as MockContextLogger).calls),
     inspect(logged, { depth: 6, maxStringLength: null }),
   ].join('\n');
-  return { everything, isError: Boolean(outcome.value.isError), text: textOf(outcome.value) };
+  return {
+    everything,
+    isError: Boolean(outcome.value.isError),
+    output: outcome.value.structuredContent,
+    text: textOf(outcome.value),
+  };
 }
 
 function expectNone(everything: string, markers: string[]): void {
@@ -248,6 +253,64 @@ describe('contact details', () => {
     const text = textOf(result.outcome.value);
     expect(text).toContain('Tides (');
     expectNone(JSON.stringify(result.outcome.value), markers);
+  });
+
+  it('masks encoded contacts in rejected identifiers and keeps unrelated escapes intact', async () => {
+    const jrnl = [
+      { dgtlObjId: '10.1234/good, 10.5678/zyxUser%40example.edu,10.7777/safe%2Fpart' },
+      { dgtlObjId: 'zyxWide%EF%BC%A0example%2Eedu zyxPlain@example.edu' },
+      { dgtlObjId: 'Call %2B1%20206%20555%200121' },
+      { dgtlObjId: 'https://example.edu/a%20b%zz' },
+    ];
+    const { everything, output, text } = await everythingFrom(() =>
+      Response.json(awardsBody([rawAward({ jrnl })])),
+    );
+    expectNone(everything, markersOf(jrnl));
+    expect(output).toMatchObject({
+      awards: [
+        {
+          publications: [
+            {
+              doi: '10.1234/good',
+              additional_dois: ['10.7777/safe%2fpart'],
+              other_identifier: '10.5678/[email withheld]',
+            },
+            { other_identifier: '[email withheld] [email withheld]' },
+            { other_identifier: 'Call [phone withheld]' },
+            { other_identifier: 'https://example.edu/a%20b%zz' },
+          ],
+        },
+      ],
+    });
+    expect(text).toContain('doi:10.1234/good · doi:10.7777/safe%2fpart');
+    expect(text.match(/email withheld/g)).toHaveLength(3);
+    expect(text).toContain('phone withheld');
+  });
+
+  it('masks contact-bearing DOIs independently of their neighbors', async () => {
+    const dgtlObjId =
+      '10.5555/zyxFirst&#64;example.edu,10.5555/safe, 10.5555/zyxLast@example.edu,10.5555/next';
+    const raw = rawAward({ jrnl: [{ dgtlObjId }] });
+    const { everything, isError, output, text } = await everythingFrom(() =>
+      Response.json(awardsBody([raw])),
+    );
+    expect(isError).toBe(false);
+    expectNone(everything, markersOf(dgtlObjId));
+    expect(text).toContain('doi:10.5555/safe · doi:10.5555/next');
+    expect(text.match(/email withheld/g)).toHaveLength(2);
+    expect(output).toMatchObject({
+      awards: [
+        {
+          publications: [
+            {
+              doi: '10.5555/safe',
+              additional_dois: ['10.5555/next'],
+              other_identifier: '10.5555/[email withheld], 10.5555/[email withheld]',
+            },
+          ],
+        },
+      ],
+    });
   });
 });
 

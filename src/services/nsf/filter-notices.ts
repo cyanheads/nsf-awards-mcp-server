@@ -67,6 +67,7 @@ const LATER_ONLY = [
   'aln',
   'award_type',
   'awardee_uei',
+  'awardee_parent_uei',
   'directorate',
   'division',
   'performance_district',
@@ -203,6 +204,10 @@ function noMatchHints(
   const words = isNumber ? undefined : query;
   const hints = words ? wordHints(words, applied) : [];
   if (isNumber) hints.push('For an award number, call nsf_get_awards.');
+  if (applied.awardee_parent_uei)
+    hints.push(
+      'Only awards with a recorded parent match awardee_parent_uei. Copy awardee.parent_uei from a search result or nsf_get_awards. For a direct recipient, try awardee_uei alone.',
+    );
   if (applied.programs?.some(({ name }) => name === undefined))
     hints.push('NSF matches nothing for a program code it does not know; try the program by name.');
   if (applied.awardee_name)

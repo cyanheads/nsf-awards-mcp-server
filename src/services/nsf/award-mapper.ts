@@ -11,6 +11,7 @@ import { countryName } from './countries.js';
 import { foldName } from './fold-name.js';
 import { hasContent, htmlToMarkdown } from './html-to-markdown.js';
 import { decodeEntities, plainAbstract, plainTitle } from './plain-text.js';
+import { publicationIdentifiers } from './publication-identifiers.js';
 import { FELLOWSHIP, postalState } from './reference-data.js';
 
 const SNIPPET_LENGTH = 300;
@@ -271,9 +272,9 @@ export function readAwardRow(
 // --- Money ---------------------------------------------------------------------------------------
 
 /**
- * Reconciles NSF's total with its fiscal-year lines and keeps the smaller, because the total often
- * keeps money NSF later took back. Returns the name of the field that can't be read, if one can't:
- * skipping the bad part would make the figure quietly wrong.
+ * The yearly sum reflects money NSF took back. Keep it even above the reported total within
+ * rounding tolerance. A larger excess leaves only the reported total. Return the name of an
+ * unreadable field because skipping one part would change the figure.
  */
 function readMoney(lines: unknown, total: unknown): AwardMoney | string {
   if (!(lines == null || Array.isArray(lines))) return 'fundsObligated';
@@ -354,6 +355,10 @@ const awardeeShape = {
     .optional()
     .describe('Country, for awardee_country. Absent when it is not known.'),
   uei: z.string().optional().describe('Unique Entity ID, for awardee_uei.'),
+  parent_uei: z
+    .string()
+    .optional()
+    .describe('Unique Entity ID of the recorded parent organization, for awardee_parent_uei.'),
 };
 
 const summaryShape = {
@@ -402,6 +407,12 @@ const summaryShape = {
 export const AwardSummarySchema = z
   .object({
     ...summaryShape,
+    reported_obligated: z
+      .number()
+      .optional()
+      .describe(
+        "NSF's reported total in dollars when it differs from obligated_amount. min_obligated, max_obligated and size facets use this figure even when transfers leave zero net dollars.",
+      ),
     performance_site: z
       .string()
       .optional()
@@ -436,11 +447,15 @@ const PublicationSchema = z.object({
     .string()
     .optional()
     .describe('Pages. NSF keeps nine characters, so a long range can lose its end.'),
-  doi: z.string().optional().describe('DOI without a resolver.'),
+  doi: z.string().optional().describe('First available DOI, without a resolver.'),
+  additional_dois: z
+    .array(z.string().describe('DOI without a resolver.'))
+    .optional()
+    .describe('Other distinct DOIs in NSF order. Position does not identify a correction.'),
   other_identifier: z
     .string()
     .optional()
-    .describe("What NSF's DOI field held when it was not a DOI, such as an ISSN."),
+    .describe("Other values in NSF's DOI field, such as an ISSN or a masked identifier."),
   url: z.string().optional().describe('Link the grantee gave.'),
   full_text_url: z.string().optional().describe("Free full text in NSF's repository."),
 });
@@ -448,12 +463,6 @@ const PublicationSchema = z.object({
 /** One full award record. */
 export const AwardDetailSchema = z.object({
   ...summaryShape,
-  awardee: z
-    .object({
-      ...awardeeShape,
-      parent_uei: z.string().optional().describe('Unique Entity ID of the parent organization.'),
-    })
-    .describe('Who received the award.'),
   abstract: z.string().optional().describe('Abstract. Rare before about 1990.'),
   performance_site: z
     .object({
@@ -491,7 +500,9 @@ export const AwardDetailSchema = z.object({
         })
         .describe('One fiscal year.'),
     )
-    .describe("Commitments by year. Empty when NSF's yearly lines do not fit its total."),
+    .describe(
+      "Commitments by year. Empty when the lines are absent or exceed NSF's total by more than rounding allows.",
+    ),
   reported_obligated: z
     .number()
     .optional()
@@ -536,8 +547,13 @@ type AwardSection = (typeof AWARD_SECTIONS)[number];
 
 /** An award as search lists it. */
 export function toSummary(row: AwardRow): AwardSummary {
+  const { reportedCents, obligatedCents } = row.money ?? {};
   return {
     ...toCommon(row),
+    ...(reportedCents !== undefined &&
+      reportedCents !== obligatedCents && {
+        reported_obligated: toDollars(reportedCents),
+      }),
     performance_site: performanceSiteOf(row)?.name,
     abstract_snippet: snippetOf(row.abstractText),
   };
@@ -555,10 +571,8 @@ export function toDetail(
   sections: readonly AwardSection[],
   publications?: PublicationsPage,
 ): AwardDetail {
-  const common = toCommon(row);
   return {
-    ...common,
-    awardee: { ...common.awardee, parent_uei: row.parentUeiNumber },
+    ...toCommon(row),
     abstract: row.abstractText && maskContacts(row.abstractText),
     performance_site: performanceSiteOf(row),
     program_element_codes: row.progEleCode,
@@ -598,7 +612,7 @@ export interface CohortRow {
   /** A person has no UEI. */
   awardee:
     | { kind: 'person'; name?: string }
-    | { kind: 'organization'; name?: string; uei?: string };
+    | { kind: 'organization'; name?: string; uei?: string; parentUei?: string };
   awardType: string | undefined;
   /** Name of the awardee's. */
   country: string | undefined;
@@ -648,7 +662,11 @@ export function toCohortRow(row: AwardRow): CohortRow {
       ...(row.awardeeName && { name: row.awardeeName }),
       ...(isPerson(row)
         ? { kind: 'person' }
-        : { kind: 'organization', ...(row.ueiNumber && { uei: row.ueiNumber }) }),
+        : {
+            kind: 'organization',
+            ...(row.ueiNumber && { uei: row.ueiNumber }),
+            ...(row.parentUeiNumber && { parentUei: row.parentUeiNumber }),
+          }),
     },
     awardType: row.transType,
     country: countryName(row.awardeeCountryCode),
@@ -729,6 +747,7 @@ function toCommon(row: AwardRow): Omit<AwardSummary, 'abstract_snippet' | 'perfo
       state: row.awardeeStateCode,
       country: countryName(row.awardeeCountryCode),
       uei: row.ueiNumber,
+      parent_uei: row.parentUeiNumber,
     },
     managing_program_code: row.managingPec,
     program_names: row.fundProgramName,
@@ -812,7 +831,7 @@ function toPublication(row: z.output<typeof publicationRow>): Publication {
     year: maskedLine(row.jrnlYr),
     volume: maskedLine(row.jrnlVol),
     pages: maskedLine(pagesOf(row.artPageNum, row.endPageNum)),
-    ...identifierOf(row.dgtlObjId),
+    ...publicationIdentifiers(row.dgtlObjId),
     url: webAddress(row.srceUri),
     full_text_url:
       row.parPblcId && `https://par.nsf.gov/biblio/${encodeURIComponent(row.parPblcId)}`,
@@ -822,22 +841,6 @@ function toPublication(row: z.output<typeof publicationRow>): Publication {
 function pagesOf(first: string | undefined, last: string | undefined): string | undefined {
   if (!first || !last) return first ?? last;
   return first === last || first.includes('-') || !/^\w+$/.test(last) ? first : `${first}-${last}`;
-}
-
-/**
- * NSF's DOI field mixes bare DOIs, resolver links (some doubled), trailing notes, ISSNs, and other
- * links. What isn't a DOI once cleaned is returned as NSF gave it.
- */
-function identifierOf(value: string | undefined): Pick<Publication, 'doi' | 'other_identifier'> {
-  if (!value) return {};
-  const [cleaned = ''] = value
-    .replace(/^(?:https?:\/\/|(?:dx\.|www\.)?doi\.org\/|doi[\s:]+)+/i, '')
-    .split(/\s/);
-  const doi = cleaned.replace(/[.,;]$/, '').toLowerCase();
-  if (doi === '') return {};
-  return /^10\.\d{4,9}\/./.test(doi) && !hasContacts(doi)
-    ? { doi }
-    : { other_identifier: maskedLine(value) };
 }
 
 /** An absolute http(s) address that holds no contact detail. */

@@ -11,7 +11,12 @@ describe('an award to an organization', () => {
   it('keeps its number, date, type, codes, names, and money', () => {
     expect(cohortRow(rawAward())).toMatchObject({
       awardDate: '2024-07-15',
-      awardee: { kind: 'organization', name: 'Northfield State University', uei: 'ABCDEFGHJKL1' },
+      awardee: {
+        kind: 'organization',
+        name: 'Northfield State University',
+        uei: 'ABCDEFGHJKL1',
+        parentUei: 'ABCDEFGHJKL2',
+      },
       awardType: 'Standard Grant',
       directorate: { code: '06000000', name: 'GEO: Directorate for Geosciences' },
       division: { code: '06040000', name: 'OCE: Division Of Ocean Sciences' },
@@ -50,6 +55,7 @@ describe('an award to an organization', () => {
     });
     expect(row.awardee).not.toHaveProperty('name');
     expect(row.awardee).not.toHaveProperty('uei');
+    expect(row.awardee).not.toHaveProperty('parentUei');
     for (const absent of [
       row.awardDate,
       row.directorate.code,

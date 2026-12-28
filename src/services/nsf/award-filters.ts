@@ -18,11 +18,11 @@ import type { Program, ProgramResolution } from './programs.js';
 import { MAX_QUERY_LENGTH, rewriteQuery } from './query-grammar.js';
 import { AWARD_TYPES, FELLOWSHIP, STATES } from './reference-data.js';
 import {
+  institutionApostrophes,
   plainDashes,
   searchableText,
   straightApostrophes,
   unquoted,
-  withoutOkina,
 } from './spellings.js';
 
 const STATUSES = ['any', 'active', 'expired', 'terminated'] as const;
@@ -77,7 +77,7 @@ const flag = (description: string) =>
  */
 export const awardFilterShape = {
   query: optionalText(
-    'Words to find in the title or abstract. Words are joined with AND. Use "quoted phrases", * and ? wildcards, OR, NOT, and parentheses. Example: ("machine learning" OR "deep learning") climate. A word matches only as written: microb* finds microbe, microbes, and microbial. A trailing ? on a word is also searched without it, and after punctuation, quotes, or parentheses is removed. An accented word is also searched without its accents: El Niño finds El Nino, not the reverse. Names, places, and award numbers have their own inputs.',
+    'Words to find in the title or abstract. Words are joined with AND. Use "quoted phrases", * and ? wildcards, OR, NOT, and parentheses. AND in any case needs a term on each side. Quote "and" to search it as a word. Example: ("machine learning" OR "deep learning") climate. A word matches only as written: microb* finds microbe, microbes, and microbial. A trailing ? on a word is also searched without it, and after punctuation, quotes, or parentheses is removed. An accented word is also searched without its accents: El Niño finds El Nino, not the reverse. Names, places, and award numbers have their own inputs.',
   ),
   title_only: flag('Match query against titles only. Needs query.'),
   person_last_name: optionalText(
@@ -94,7 +94,10 @@ export const awardFilterShape = {
     "Organization that received the award, as a phrase from the name NSF records, such as University of California-Berkeley. A leading The is stripped and common official names that differ from NSF's filing are mapped; short names such as UC Berkeley and MIT find other organizations or none.",
   ),
   awardee_uei: optionalText(
-    "Awardee's 12-character Unique Entity ID. Exact, unlike awardee_name, but many older awards have none.",
+    "Direct recipient's Unique Entity ID (12 ASCII letters or digits). Exact, unlike awardee_name, but many older awards have none.",
+  ),
+  awardee_parent_uei: optionalText(
+    "Parent organization's Unique Entity ID (12 ASCII letters or digits). Copy awardee.parent_uei from a search result or nsf_get_awards. Only awards with that recorded parent match. With awardee_uei, both IDs must match.",
   ),
   awardee_country: optionalText(
     "Awardee's country, by its name in English, such as United Kingdom. A two-letter code works too, unless it means one country in NSF's list and another in ISO 3166, as AU does. US territories go in awardee_states. NSF gives no country for most awards from before 1976.",
@@ -171,6 +174,7 @@ export const AppliedFiltersSchema = z.object({
   program_officer: appliedText('Program officer.'),
   awardee_name: appliedText('Awardee phrase as sent to NSF, without accents.'),
   awardee_uei: appliedText('Awardee UEI.'),
+  awardee_parent_uei: appliedText('Recorded parent organization UEI.'),
   awardee_country: appliedText('Awardee country.'),
   awardee_states: z.array(z.string()).optional().describe('Awardee states.'),
   performance_site: appliedText(
@@ -288,6 +292,13 @@ export async function normalizeFilters(
 
 /** Every filter but organizations and programs, whose codes NSF's lists decide. */
 function checkValues(input: AwardFilterInput, query: string | undefined): AppliedFilters {
+  const uei = (name: 'awardee_uei' | 'awardee_parent_uei') =>
+    matching(
+      name,
+      input[name],
+      /^[A-Za-z0-9]{12}$/,
+      '12 letters or digits (A-Z, a-z, 0-9)',
+    )?.toUpperCase();
   const applied: AppliedFilters = {
     query,
     title_only: input.title_only || undefined,
@@ -296,12 +307,8 @@ function checkValues(input: AwardFilterInput, query: string | undefined): Applie
     include_co_pi: input.person_last_name === undefined ? undefined : (input.include_co_pi ?? true),
     program_officer: programOfficerText(input.program_officer),
     awardee_name: awardeeText(input.awardee_name),
-    awardee_uei: matching(
-      'awardee_uei',
-      input.awardee_uei?.toUpperCase(),
-      /^[A-Z0-9]{12}$/,
-      '12 letters or digits',
-    ),
+    awardee_uei: uei('awardee_uei'),
+    awardee_parent_uei: uei('awardee_parent_uei'),
     awardee_country: country(bareText('awardee_country', input.awardee_country)),
     awardee_states: stateCodes('awardee_states', input.awardee_states),
     performance_site: institutionText('performance_site', input.performance_site),
@@ -516,7 +523,7 @@ function officialAwardeeAlias(name: string | undefined): string | undefined {
 function institutionText(name: string, value: string | undefined): string | undefined {
   if (value === undefined) return;
   const plain = plainLetters(searchableText(value));
-  const checked = checkBareText(name, plainDashes(straightApostrophes(withoutOkina(plain))));
+  const checked = checkBareText(name, plainDashes(institutionApostrophes(plain)));
   return withoutLeadingThe(checked);
 }
 

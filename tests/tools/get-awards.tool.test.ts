@@ -790,6 +790,27 @@ describe('money that cannot be read', () => {
 });
 
 describe('content[]', () => {
+  it('renders all DOIs on one citation and advances by one row', async () => {
+    const dgtlObjId =
+      '10.1103/PhysRevLett.122.089901, doi: 10.1007/JHEP09&amp;#40;2017&#41;106?ref=pdf.';
+    const jrnl = [{}, { dgtlObjId }, {}];
+    nsfHolds([rawAward({ jrnl })]);
+    const { output, text } = await getAwards(['2400001'], ['publications'], {
+      publications_offset: 1,
+      publications_limit: 1,
+    });
+    expect(output.awards[0]).toMatchObject({
+      publication_count: 3,
+      publications_next_offset: 2,
+      publications: [
+        { doi: '10.1103/physrevlett.122.089901', additional_dois: ['10.1007/jhep09(2017)106'] },
+      ],
+    });
+    expect(unescapeMarkdown(text)).toContain(
+      '- doi:10.1103/physrevlett.122.089901 · doi:10.1007/jhep09(2017)106',
+    );
+  });
+
   it('shows every value of a full record', async () => {
     nsfHolds([
       rawAward({

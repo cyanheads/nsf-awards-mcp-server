@@ -119,6 +119,11 @@ describe('each filter under the name either route gives it', () => {
       [{ ueiNumber: 'ABCDEFGHJKL1' }, { 'inst.org_uei_num': 'ABCDEFGHJKL1' }],
     ],
     [
+      'awardee_parent_uei',
+      { awardee_parent_uei: ' "abcdefghjkl2" ' },
+      [{ parentUeiNumber: 'ABCDEFGHJKL2' }, { 'inst.org_prnt_uei_num': 'ABCDEFGHJKL2' }],
+    ],
+    [
       'awardee_states',
       { awardee_states: ['WA', 'or', 'New Mexico', 'puerto rico', 'wa'] },
       [{ awardeeStateCode: 'WA,OR,NM,PR,RQ' }, { 'inst.st_code': 'WA,OR,NM,PR,RQ' }],
@@ -285,6 +290,7 @@ describe('each filter under the name either route gives it', () => {
       awardee_name: 'Northfield State University',
       awardee_states: ['WA', 'OR'],
       awardee_uei: 'ABCDEFGHJKL1',
+      awardee_parent_uei: 'ABCDEFGHJKL2',
       directorate: 'GEO',
       division: 'OCE',
       expiration_date_from: '2025-01-01',
@@ -333,12 +339,14 @@ describe('each filter under the name either route gives it', () => {
       perfStateCode: 'WA',
       poName: '"Morgan Tellier"',
       ueiNumber: 'ABCDEFGHJKL1',
+      parentUeiNumber: 'ABCDEFGHJKL2',
     });
     expect(sent.refine).toEqual([
       {
         ...shared,
         cfda_num: '47.050',
         'inst.org_uei_num': 'ABCDEFGHJKL1',
+        'inst.org_prnt_uei_num': 'ABCDEFGHJKL2',
         'inst.st_code': 'WA,OR',
         organization: '"Northfield State University"',
         'perf_inst.perf_st_code': 'WA',
@@ -367,6 +375,7 @@ describe('an award-date window that ends before NSF loaded its records from befo
     // NSF has no site and no type for those awards, so no other date would find them.
     [{ award_date_to: '1980-12-31', performance_site: 'Riverbend Institute' }],
     [{ award_date_to: '1980-12-31', award_type: 'Standard Grant' }],
+    [{ award_date_to: '1980-12-31', awardee_parent_uei: 'ABCDEFGHJKL2' }],
   ])('and no other, as %j', async (input) => {
     expect((await accepted(input)).notices).toEqual([]);
   });
@@ -858,6 +867,7 @@ describe('awardee_country', () => {
       [{ aln: '47.050' }],
       [{ award_type: 'Standard Grant' }],
       [{ awardee_uei: 'ABCDEFGHJKL1' }],
+      [{ awardee_parent_uei: 'ABCDEFGHJKL2' }],
       [{ directorate: 'GEO' }],
       [{ performance_district: 'WA07' }],
       [{ performance_site: 'Riverbend Institute' }],
@@ -1106,6 +1116,8 @@ describe('names', () => {
     ['ʻIolani School', 'Iolani School'],
     ['‘Āina Research Institute', 'Aina Research Institute'],
     ['University of Hawaiʻi–Mānoa', 'University of Hawaii-Manoa'],
+    ['The o’ahu and KĀʻANAPALI', 'oahu and KAANAPALI'],
+    ['The ‘Iolani and Childrenʻs', 'Iolani and Childrens'],
   ])(
     'drops Hawaiian ʻokina in awardee_name and performance_site: %s -> %s',
     async (raw, expected) => {
@@ -1121,6 +1133,12 @@ describe('names', () => {
   );
 
   it.each([
+    ...["'", '’', '‘', 'ʻ'].flatMap((mark) => [
+      [`The Tohono O${mark}odham Community College`, "Tohono O'odham Community College"],
+      [`Xi${mark}an Jiaotong University`, "Xi'an Jiaotong University"],
+      [`xi${mark}an–o${mark}ahu`, "xi'an-oahu"],
+      [`Ma${mark}an Ka${mark}ia Xā${mark}ia`, "Ma'an Kaia Xa'ia"],
+    ]),
     ['Children‘s Hospital', "Children's Hospital"],
     ["O'Brien Institute", "O'Brien Institute"],
     ['O‘Brien Institute', "O'Brien Institute"],
@@ -1376,6 +1394,7 @@ describe('a blank value', () => {
       awardee_name: blank,
       awardee_states: [blank, blank],
       awardee_uei: blank,
+      awardee_parent_uei: blank,
       directorate: blank,
       division: blank,
       expiration_date_from: blank,
@@ -1523,6 +1542,7 @@ describe('a value that cannot be used', () => {
 
   it.each<[string, Filters, accepted: RegExp]>([
     ['awardee_uei', { awardee_uei: 'short' }, /12 letters or digits/],
+    ['awardee_parent_uei', { awardee_parent_uei: 'short' }, /12 letters or digits/],
     ['aln', { aln: '49' }, /47\.\d{3}/],
     ['performance_district', { performance_district: '7' }, /WA07/],
     ['performance_state', { performance_state: 'Cascadia' }, /two-letter/i],
@@ -1602,6 +1622,7 @@ const TEXT_INPUTS = [
   'awardee_country',
   'awardee_name',
   'awardee_uei',
+  'awardee_parent_uei',
   'performance_site',
   'performance_state',
   'performance_district',

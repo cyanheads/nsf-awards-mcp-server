@@ -345,6 +345,7 @@ describe('a filter', () => {
     awardee_country: 'Turkmenistan',
     awardee_name: 'zyxAwardee',
     awardee_uei: 'ZYXUEI000001',
+    awardee_parent_uei: 'ZYXPARENT001',
     max_obligated: 987_654_321,
     performance_site: 'zyxSite',
     person_first_name: 'zyxFirst',
@@ -355,6 +356,7 @@ describe('a filter', () => {
   const VALUES = [
     'zyxAwardee',
     'zyxUei',
+    'zyxParent',
     'zyxFirst',
     'zyxLast',
     'zyxOfficer',
@@ -414,6 +416,7 @@ describe('a contact detail in a filter', () => {
     'awardee_country',
     'awardee_name',
     'awardee_uei',
+    'awardee_parent_uei',
     'directorate',
     'division',
     'expiration_date_from',

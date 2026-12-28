@@ -297,6 +297,7 @@ describe('a filter', () => {
     award_date_from: '1987-06-05',
     awardee_name: 'zyxAwardee',
     awardee_uei: 'ZYXUEI000001',
+    awardee_parent_uei: 'ZYXPARENT001',
     max_obligated: 987_654_321,
     person_first_name: 'zyxFirst',
     person_last_name: 'zyxLast',
@@ -306,6 +307,7 @@ describe('a filter', () => {
   const VALUES = [
     'zyxAwardee',
     'zyxUei',
+    'zyxParent',
     'zyxFirst',
     'zyxLast',
     'zyxOfficer',

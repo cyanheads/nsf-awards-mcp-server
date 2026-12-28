@@ -233,15 +233,20 @@ function parse(tokens: Typed[]): { expression: Expression; strippedQuestionMark:
 
   const parseAnd = (): Expression => {
     const operands: Expression[] = [];
+    let needsOperand = false;
     while (!endsGroup(next())) {
       if (next()?.toLowerCase() === 'and') {
+        if (operands.length === 0) throw new Refusal(MISSING_TERM);
         position++;
-        if (operands.length === 0 || endsGroup(next())) throw new Refusal(MISSING_TERM);
+        needsOperand = true;
         continue;
       }
       const operand = parseUnary();
-      if (operand) operands.push(operand);
+      if (!operand) continue;
+      operands.push(operand);
+      needsOperand = false;
     }
+    if (needsOperand) throw new Refusal(MISSING_TERM);
     // `½ inch` would find nothing, and `climate OR ½` finds climate.
     const findable = operands.filter(
       (operand) => operand.type !== 'term' || !findsNothing(operand.term),
@@ -253,6 +258,7 @@ function parse(tokens: Typed[]): { expression: Expression; strippedQuestionMark:
     const token = tokens[position++];
     if (token === undefined) return;
     if (token.text === 'NOT') {
+      if (next()?.toLowerCase() === 'and') throw new Refusal(MISSING_TERM);
       const operand = endsGroup(next()) ? undefined : parseUnary();
       if (!operand) throw new Refusal(MISSING_TERM);
       return { type: 'not', operand };

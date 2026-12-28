@@ -12,7 +12,6 @@ import { BUNDLED_PROGRAMS } from './reference-data.js';
 
 const KEEP_MS = 24 * 60 * 60 * 1_000;
 const KEPT_NAMES = 500;
-const LISTED_CANDIDATES = 100;
 
 /** `program` for a budget line that funds awards, `initiative` for a tag across programs. */
 export type ProgramKind = 'program' | 'initiative';
@@ -185,14 +184,12 @@ function bestMatch(key: string, listings: ProgramListing[]): Match {
   return { type: 'several', candidates };
 }
 
-function ambiguous(place: string, all: Program[]): ProgramResolution {
-  const candidates = all.slice(0, LISTED_CANDIDATES);
-  const lead = all.length > candidates.length ? `. The first ${candidates.length} are` : ':';
+function ambiguous(place: string, candidates: Program[]): ProgramResolution {
   const list = candidates.map(describeProgram).join(', ');
   return {
     ok: false,
     candidates,
-    message: `${place} fits ${all.length} codes${lead} ${list}.`,
+    message: `${place} fits ${candidates.length} codes: ${list}.`,
     reason: 'ambiguous_program',
   };
 }

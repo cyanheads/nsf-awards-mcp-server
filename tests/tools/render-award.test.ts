@@ -183,6 +183,14 @@ describe('an outcomes report', () => {
 });
 
 describe('renderDetail publications paging', () => {
+  it('escapes Markdown in each DOI of a citation', () => {
+    const record = toDetail(read(rawAward({ jrnl: [{}] })), ['publications']);
+    record.publications = [{ doi: '10.5555/a', additional_dois: ['10.5555/[b]', '10.5555/c*d'] }];
+    expect(renderDetail(record)).toContain(
+      'doi:10.5555/a · doi:10.5555/\\[b\\] · doi:10.5555/c\\*d',
+    );
+  });
+
   const pubs = (count: number) =>
     Array.from({ length: count }, (_, i) =>
       rawPublication({ artTitl: `Paper ${i + 1}`, parPblcId: String(10_500_001 + i) }),
