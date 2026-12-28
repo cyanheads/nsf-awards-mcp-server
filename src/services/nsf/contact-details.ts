@@ -35,10 +35,11 @@ const OTHER_WIDTH = /[\uFE50-\uFE6B\uFF01-\uFF5E]/;
 
 /**
  * `name@host.tld`, with `[at]`, `(at)`, `[dot]`, and `(dot)` accepted, and an apostrophe inside the
- * name. The lookbehind lets a match start only where a name starts.
+ * name. Allow breaks around domain dots. In prose a dot and space usually end a sentence, so
+ * only join them before a familiar suffix or when the dot itself stands apart.
  */
 const EMAIL =
-  /(?<![\p{L}\p{N}._%+-]['’]?)[\p{L}\p{N}._%+-]+(?:['’][\p{L}\p{N}._%+-]+)* ?(?:@|\[at\]|\(at\)) ?[\p{L}\p{N}_-]+(?:(?:\.| ?[[(]dot[\])] ?)[\p{L}\p{N}_-]+)*(?:\.| ?[[(]dot[\])] ?)\p{L}{2,}/giu;
+  /(?<![\p{L}\p{N}._%+-]['’]?)[\p{L}\p{N}._%+-]+(?:['’][\p{L}\p{N}._%+-]+)* ?(?:@|\[at\]|\(at\)) ?(?:[\p{L}\p{N}_-]+(?: ?\.\n?| \. |\. (?=(?:edu|com|org|net|gov|mil)\b)| ?[[(]dot[\])] ?))+\p{L}{2,}/giu;
 
 /** What every address in that form holds. Text without it skips the slower search. */
 const AT_SIGN = /@|[[(]at[\])]/i;
@@ -149,7 +150,7 @@ function isPagesAndYear(match: string): boolean {
 }
 
 /**
- * `text` as a reader sees it: every run of white space is one space, every dash a hyphen, a
+ * `text` as a reader sees it: each run of white space is one character, every dash a hyphen, a
  * full-width character its usual form, and invisible characters are gone. So is any `markup`, except
  * that an entity is the character it names.
  */
@@ -158,7 +159,7 @@ function asRead(text: string, markup: RegExpExecArray[] = []): Reading {
   const starts: number[] = [];
   const ends: number[] = [];
   let plain = '';
-  let endsInSpace = false;
+  let last = '';
   let next = 0;
   for (let start = 0, end = 0; start < text.length; start = end) {
     end = start + 1;
@@ -174,12 +175,13 @@ function asRead(text: string, markup: RegExpExecArray[] = []): Reading {
     // Nearly all text is plain ASCII, which needs none of the checks below.
     if (code <= 0x20 || code >= 0x7f) {
       if (INVISIBLE.test(character)) continue;
-      if (character.trim() === '') character = ' ';
+      // A table cell or line can end at a domain dot. Keep the break distinct from prose.
+      if (character.trim() === '') character = character === '\n' && last === '.' ? '\n' : ' ';
       else if (DASH.test(character)) character = '-';
       else if (OTHER_WIDTH.test(character)) character = character.normalize('NFKC');
     }
-    if (character === ' ' && endsInSpace) continue;
-    endsInSpace = character === ' ';
+    if (character === ' ' && (last === ' ' || last === '\n')) continue;
+    last = character;
     plain += character;
     // An entity can name more than one character, or be none.
     for (let unit = 0; unit < character.length; unit++) {
@@ -199,6 +201,15 @@ export function maskContacts(text: string): string {
     from = end;
   }
   return masked + text.slice(from);
+}
+
+/** Keep the identifier's original escapes unless decoding reveals a contact. */
+export function maskIdentifierContacts(text: string): string {
+  const masked = maskContacts(text);
+  const decoded = decodePercent(masked);
+  if (decoded === masked) return masked;
+  const safe = maskContacts(decoded);
+  return safe === decoded ? masked : safe;
 }
 
 /** Whether `text` holds an email address or phone number, percent-encoded or not. */

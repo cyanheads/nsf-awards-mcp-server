@@ -15,6 +15,82 @@ function convert(html: string): string {
 }
 
 describe('htmlToMarkdown', () => {
+  describe('superscripts', () => {
+    it.each([
+      ['3<sup>rd</sup> 100<sup>th</sup> 20<sup>o</sup> Name<sup>TM</sup>', '3rd 100th 20o NameTM'],
+      ['2 <sup>3</sup>He cm<sup>-3</sup> (1)<sup>2</sup> 1<sub>2</sub>', '2 3He cm-3 (1)2 12'],
+      ['10<br><sup>2</sup> 10&nbsp;<sup>2</sup>', '10\\\n2 10 2'],
+      ['10<sup>x<br>2</sup>', '10x\\\n2'],
+      ['206<sup>-555</sup>-0100', '\\[phone withheld\\]'],
+      ['10<sup>30</sup> to 10<sup>2</sup>', '10^30 to 10^2'],
+      ['2.4x10<sup>-7</sup>Pa<sup>-1</sup>', '2.4x10^-7Pa-1'],
+      ['CO<sub>3</sub><sup>2-</sup>', 'CO3^2-'],
+      ['<b>206&#48;</b><sup><span>&#50;</span></sup>', '**2060**^2'],
+      ['10<sup><i>2</i></sup>', '10^*2*'],
+      ['<a href="/a">10<sup>4</sup></a>', '[10^4](<https://www.nsf.gov/a>)'],
+      ['10<sup>2<sup>3', '10^2^3'],
+      ['1<sup><sup>3</sup></sup> 1<sup> 3</sup>', '1^3 1 3'],
+    ])('reads %s', (html, expected) => {
+      expect(convert(html)).toBe(expected);
+    });
+  });
+
+  describe('tables', () => {
+    it('keeps one column as prose', () => {
+      expect(convert('<table><tr><td><p>One</p><p>Two</p></td></tr></table>')).toBe('One\n\nTwo');
+    });
+
+    it('formats a rectangular table inside a single column of prose', () => {
+      const html =
+        '<table><tr><td>A<table><tr><td>B</td><td>C</td></tr></table>D</td></tr></table>';
+      expect(convert(html)).toBe('A\n\n| B | C |\n| --- | --- |\n\nD');
+    });
+
+    it('keeps pipe characters in link and image destinations inside their cells', () => {
+      const html =
+        '<table><tr><td><a href="/a|b">A</a></td><td><img src="/c|d" alt="B"></td></tr></table>';
+      expect(convert(html)).toBe(
+        '| [A](<https://www.nsf.gov/a%7Cb>) | ![B](<https://www.nsf.gov/c%7Cd>) |\n| --- | --- |',
+      );
+    });
+
+    it('masks a contact before joining cells', () => {
+      const row = convert('<table><tr><td>206</td><td>555</td><td>0100</td></tr></table>');
+      expect(row).toContain('\\[phone withheld\\]');
+      expect(row).not.toMatch(/\d/);
+    });
+
+    it('uses actual cells, folds paragraphs, and keeps empty cells and inline markup', () => {
+      const html =
+        '<p>Before</p><table><thead><tr><th colspan="2">A|B</th><th>Year<br>1</th></tr></thead><tbody><tr><td><p><i>First</i></p><p>Second</p></td><td></td></tr><tr><td><a href="/a">Link</a></td><td colspan="2"><img src="/i" alt="Image"></td></tr></tbody></table>After';
+      expect(convert(html)).toBe(
+        'Before\n\n| **A\\|B** | **Year 1** |\n| --- | --- |\n| *First* Second |  |\n| [Link](<https://www.nsf.gov/a>) | ![Image](<https://www.nsf.gov/i>) |\n\nAfter',
+      );
+    });
+
+    it.each([
+      ['<tr><td>Title</td></tr><tr><td>A</td><td>B</td></tr>', 'Title\\\nA | B'],
+      ['<tr><td rowspan="2">A</td><td>B</td></tr>', 'A | B'],
+      ['<tr><td><ul><li>A</li><li>B</li></ul></td><td>C</td></tr>', 'A B | C'],
+      [
+        '<tr><td>A<table><tr><td>B</td><td>C</td></tr></table>D</td><td>E</td></tr>',
+        'A B | C D | E',
+      ],
+      ['<tr><td>10</td><td><sup>2</sup></td></tr>', '| 10 | 2 |\n| --- | --- |'],
+      [
+        '<tr><td>x</td><td>@</td><td>example.edu</td></tr>',
+        '| \\[email withheld\\] |  |  |\n| --- | --- | --- |',
+      ],
+      ['<tr><td>1</td><td>10<sup>2', '| 1 | 10^2 |\n| --- | --- |'],
+      [
+        '<tr><td>206</td><td><p>555</p></td><td>0100</td></tr>',
+        '| \\[phone withheld\\] |  |  |\n| --- | --- | --- |',
+      ],
+    ])('keeps cell boundaries in %s', (body, expected) => {
+      expect(convert(`<table>${body}</table>`)).toBe(expected);
+    });
+  });
+
   describe('text', () => {
     it.each([
       [
@@ -196,7 +272,17 @@ describe('htmlToMarkdown', () => {
   });
 
   describe('a long report', () => {
+    it('keeps every word once through nested tables and unfinished superscripts', () => {
+      const report = '<table><tr><td>reef</td><td>10<sup>2'.repeat(2_000);
+      const markdown = convert(report);
+      expect(markdown.match(/reef/g)).toHaveLength(2_000);
+      expect(markdown.match(/10\^?2/g)).toHaveLength(2_000);
+    });
+
     it.each([
+      ['nested tables', '<table><tr><td>reef</td><td>kelp'],
+      ['rows with powers', '<table><tr><td>reef</td><td>10<sup>3</sup></td></tr></table>'],
+      ['unfinished superscripts', '10<sup>2'],
       ['contact details on lines of their own', 'a@example.edu<br>'],
       ['contact details divided by tags', '206-<b>555</b>-0100 '],
       ['nested lists', '<ul><li>reef'],

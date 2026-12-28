@@ -15,6 +15,11 @@ const EMAILS = [
   'alindqvist[at]example.edu',
   'alindqvist(at)example.edu',
   'alindqvist (AT) example.edu',
+  'alindqvist @ example.\nedu',
+  'alindqvist [at] example . edu',
+  'alindqvist@mail.example .edu',
+  'alindqvist@mail.example. edu',
+  'alindqvist@lab42. edu',
   'alindqvist [at] example [dot] edu',
   'alindqvist\uFF20example.edu',
   'alindqvist\uFF20example\uFF0Eedu',
@@ -110,6 +115,8 @@ const LOOKALIKES = [
   ['an amount', '$1,206,555.01'],
   ['a handle', '@coralreefs'],
   ['an at sign between words', 'corals @ 30 m depth'],
+  ['a measurement at the end of a sentence', 'Samples @ 30. Results follow.'],
+  ['a location at the end of a sentence', 'Fieldwork @ NSF. Results follow.'],
 ] as const;
 
 describe('maskContacts', () => {
@@ -242,6 +249,7 @@ describe('maskContacts', () => {
     ['phone numbers in DOIs', '10.5555/206-555-0100 '],
     ['links and phone numbers with slashes', 'https://example.edu/ 206/555-0100 '],
     ['addresses', 'a@example.edu '],
+    ['addresses across cells', 'a @ lab.\nexample.\nedu '],
     ['tags', '<b>'],
     ['tags that divide addresses', 'a<b>@</b>example.edu '],
     ['entities', '&#64;'],

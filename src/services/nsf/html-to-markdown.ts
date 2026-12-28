@@ -38,7 +38,7 @@ const LIST_NUMBER = /^(\d{1,9})([.)])(?=\s|$)/;
 
 /** What the report's HTML holds, in order, without the markup that isn't part of the report. */
 type Part =
-  | { type: 'open'; name: string; url: string | undefined }
+  | { type: 'open'; name: string; url: string | undefined; rowSpan: boolean }
   | { type: 'close'; name: string }
   | { type: 'text'; text: string }
   | Image;
@@ -50,8 +50,15 @@ interface Image {
 
 /** A stretch of a paragraph with one format, a line break, or an image already in Markdown. */
 type Run =
-  | { type: 'text'; bold: boolean; italic: boolean; link: Link | undefined; text: string }
-  | { type: 'break' }
+  | {
+      type: 'text';
+      bold: boolean;
+      italic: boolean;
+      link: Link | undefined;
+      text: string;
+      power?: boolean;
+    }
+  | { type: 'break'; cell?: boolean }
   | Image;
 
 type TextRun = Extract<Run, { type: 'text' }>;
@@ -90,18 +97,44 @@ export function htmlToMarkdown(html: string): string {
   let boldDepth = 0;
   let italicDepth = 0;
   let link: Link | undefined;
+  const superscripts: number[] = [];
+  let lastDigit = -1;
 
-  const flush = () => {
-    const paragraphs = renderRuns(runs, lists.length > 0);
+  const text = (value: string) => {
+    if (superscripts.length && /\d/.test(value)) lastDigit = runs.length;
+    runs.push({ type: 'text', text: value, bold: boldDepth > 0, italic: italicDepth > 0, link });
+  };
+
+  const closeSuperscript = () => {
+    const start = superscripts.pop();
+    if (start === undefined || lastDigit < start) return;
+    const first = runs[start];
+    if (first?.type === 'text') first.power = true;
+  };
+
+  const endLine = () => {
+    while (superscripts.length) closeSuperscript();
+    lastDigit = -1;
+  };
+
+  // Mask across the entire paragraph or table row before splitting it into lines or cells.
+  const takeLines = () => {
+    endLine();
+    const lines = splitLines(maskRuns(runs)).map(renderLine);
     runs = [];
-    for (const paragraph of paragraphs) {
-      const rest = ' '.repeat(lists.at(-1)?.indent ?? 0);
-      blocks.push({
-        isItem: marker !== undefined,
-        text: (marker ?? rest) + paragraph.replaceAll('\n', `\n${rest}`),
-      });
-      marker = undefined;
-    }
+    return lines;
+  };
+
+  const append = (paragraph: string) => {
+    const rest = ' '.repeat(lists.at(-1)?.indent ?? 0);
+    blocks.push({
+      isItem: marker !== undefined,
+      text: (marker ?? rest) + paragraph.replaceAll('\n', `\n${rest}`),
+    });
+    marker = undefined;
+  };
+  const flush = () => {
+    for (const paragraph of groupParagraphs(takeLines(), lists.length > 0)) append(paragraph);
   };
   /** Ends a block. Inside a list item, a block is a new line of the item. */
   const endBlock = () => {
@@ -126,35 +159,71 @@ export function htmlToMarkdown(html: string): string {
     list.indent = parentIndent + bullet.length;
     marker = ' '.repeat(parentIndent) + bullet;
   };
-  const open = (name: string, url: string | undefined) => {
+  const open = (name: string, url: string | undefined, inCell: boolean) => {
+    if (isCellBreak(name) || name === 'th' || name === 'td') endLine();
     if (BOLD_TAGS.has(name)) boldDepth++;
     if (ITALIC_TAGS.has(name)) italicDepth++;
-    if (BLOCK_TAGS.has(name)) endBlock();
+    if (name === 'sup') superscripts.push(runs.length);
+    else if (inCell && isCellBreak(name)) text(' ');
+    else if (BLOCK_TAGS.has(name)) endBlock();
     else if (name === 'br') runs.push({ type: 'break' });
     else if (name === 'ul') startList({ isImplied: false, next: undefined });
     else if (name === 'ol') startList({ isImplied: false, next: 1 });
     else if (name === 'li') startItem();
     else if (name === 'a') link = url === undefined ? undefined : { stretches: 0, url };
   };
-  const close = (name: string) => {
+  const close = (name: string, inCell: boolean) => {
     if (BOLD_TAGS.has(name)) boldDepth--;
     if (ITALIC_TAGS.has(name)) italicDepth--;
-    if (BLOCK_TAGS.has(name)) endBlock();
+    if (name === 'sup') closeSuperscript();
+    else if (inCell && isCellBreak(name)) text(' ');
+    else if (BLOCK_TAGS.has(name)) endBlock();
     else if (name === 'ul' || name === 'ol') endList();
     else if (name === 'li') {
       if (lists.at(-1)?.isImplied) endList();
       else flush();
       marker = undefined;
-    } else if (name === 'td' || name === 'th')
+    } else if (!inCell && (name === 'td' || name === 'th'))
       runs.push({ type: 'text', bold: false, italic: false, link: undefined, text: ' ' });
     else if (name === 'a') link = undefined;
   };
 
-  readReport(html, (part) => {
-    if (part.type === 'open') open(part.name, part.url);
-    else if (part.type === 'close') close(part.name);
+  const visit = (part: Part, inCell = false) => {
+    if (part.type === 'open') open(part.name, part.url, inCell);
+    else if (part.type === 'close') close(part.name, inCell);
     else if (part.type === 'image') runs.push(part);
-    else runs.push({ ...part, bold: boldDepth > 0, italic: italicDepth > 0, link });
+    else text(part.text);
+  };
+  readTables(html, visit, (parts, rectangular) => {
+    flush();
+    const rows: string[][] = [];
+    const widths: number[] = [];
+    for (const part of parts) {
+      if (part.type === 'open' && part.name === 'tr') {
+        if (!widths.length) flush();
+        widths.push(0);
+      } else if (part.type === 'close' && part.name === 'tr') {
+        widths.pop();
+        if (!widths.length) rows.push(takeLines());
+      } else if (
+        widths.length &&
+        part.type === 'open' &&
+        (part.name === 'td' || part.name === 'th')
+      ) {
+        const width = widths.pop() ?? 0;
+        if (width) runs.push({ type: 'break', cell: true });
+        widths.push(width + 1);
+      }
+      visit(part, widths.length > 0);
+    }
+    if (rows.some((row) => row.some(Boolean))) {
+      const lines = rows.map((row) => row.join(' | '));
+      if (rectangular) {
+        lines.splice(1, 0, rows[0]?.map(() => '---').join(' | ') ?? '');
+        append(lines.map((line) => `| ${line} |`).join('\n'));
+      } else append(lines.join('\\\n'));
+    }
+    flush();
   });
   flush();
 
@@ -162,6 +231,72 @@ export function htmlToMarkdown(html: string): string {
     const separator = block.isItem && blocks[index - 1]?.isItem ? '\n' : '\n\n';
     return index === 0 ? block.text : markdown + separator + block.text;
   }, '');
+}
+
+function isCellBreak(name: string): boolean {
+  return BLOCK_TAGS.has(name) || name === 'br' || name === 'li' || name === 'ul' || name === 'ol';
+}
+
+interface Table {
+  columns: number | undefined;
+  end: number;
+  rectangular: boolean;
+  start: number;
+  width: number;
+}
+
+/** The last row can change the first. Record nested spans once, then visit each part once. */
+function readTables(
+  html: string,
+  visit: (part: Part) => void,
+  table: (parts: Part[], rectangular: boolean) => void,
+): void {
+  const stack: Table[] = [];
+  const parts: Part[] = [];
+  const tables = new Map<number, Table>();
+  readReport(html, (part) => {
+    const current = stack.at(-1);
+    if (part.type === 'open' && part.name === 'table') {
+      if (current) current.rectangular = false;
+      stack.push({ start: parts.length, end: 0, width: 0, columns: undefined, rectangular: true });
+      parts.push(part);
+      return;
+    }
+    if (!current) return visit(part);
+    parts.push(part);
+    if (part.type === 'open') {
+      if (part.name === 'tr') current.width = 0;
+      if (part.name === 'td' || part.name === 'th') {
+        current.width++;
+        if (part.rowSpan) current.rectangular = false;
+      }
+      if (part.name === 'ul' || part.name === 'ol' || part.name === 'li')
+        current.rectangular = false;
+    }
+    if (part.type !== 'close') return;
+    if (part.name === 'tr') {
+      if (current.columns !== undefined && current.columns !== current.width)
+        current.rectangular = false;
+      current.columns = Math.max(current.columns ?? 0, current.width);
+    }
+    if (part.name !== 'table') return;
+    stack.pop();
+    current.end = parts.length;
+    if ((current.columns ?? 0) > 1) tables.set(current.start, current);
+    if (stack.length) return;
+    for (let index = 0; index < parts.length; ) {
+      const span = tables.get(index);
+      if (span) {
+        table(parts.slice(index, span.end), span.rectangular);
+        index = span.end;
+      } else {
+        const item = parts[index++];
+        if (item) visit(item);
+      }
+    }
+    parts.length = 0;
+    tables.clear();
+  });
 }
 
 /** Whether {@link htmlToMarkdown} finds anything in the report. Reads only up to the first find. */
@@ -204,7 +339,7 @@ function readReport(html: string, visit: (part: Part, stop: () => void) => void)
         if (original) gallery = { title: attributes.title ?? '', url: original };
         else url = resolveUrl(attributes.href ?? '');
       }
-      visit({ type: 'open', name, url }, stop);
+      visit({ type: 'open', name, url, rowSpan: attributes.rowspan !== undefined }, stop);
     },
     ontext(text) {
       if (droppedAt === undefined) visit({ type: 'text', text }, stop);
@@ -265,12 +400,11 @@ function resolveUrl(address: string): string | undefined {
   if (trimmed === '' || trimmed.startsWith('#')) return;
   const url = URL.parse(trimmed, BASE_URL);
   if (url?.protocol !== 'https:' && url?.protocol !== 'http:') return;
-  return hasContacts(url.href) ? undefined : url.href;
+  return hasContacts(url.href) ? undefined : url.href.replaceAll('|', '%7C');
 }
 
 /** Paragraphs of one block. Blank lines split it, except in a list item. */
-function renderRuns(runs: Run[], isItem: boolean): string[] {
-  const lines = splitLines(maskRuns(runs)).map(renderLine);
+function groupParagraphs(lines: string[], isItem: boolean): string[] {
   if (isItem) {
     const text = lines.filter((line) => line !== '').join('\\\n');
     return text ? [text] : [];
@@ -300,6 +434,7 @@ function maskRuns(runs: Run[]): Run[] {
     to += run.type === 'text' ? run.text.length : 1;
     let contact = contacts[next];
     // A contact never ends in a break or an image, so one that reaches this far goes on after it.
+    if (run.type === 'break' && run.cell) return [run];
     if (run.type !== 'text') return contact && contact.start < to ? [] : [run];
     let text = '';
     let position = from;
@@ -326,7 +461,19 @@ function splitLines(runs: Run[]): LineRun[][] {
 /** One line of Markdown. White space collapses across runs, as a browser shows it. */
 function renderLine(runs: LineRun[]): string {
   const merged: LineRun[] = [];
+  let previous: LineRun | undefined;
   for (const run of runs) {
+    if (
+      run.type === 'text' &&
+      run.power &&
+      previous?.type === 'text' &&
+      /\d$/.test(previous.text) &&
+      /^\S/.test(run.text)
+    ) {
+      if (hasSameFormat(previous, run)) run.text = `^${run.text}`;
+      else merged.push({ type: 'text', text: '^', bold: false, italic: false, link: undefined });
+    }
+    previous = run;
     const last = merged.at(-1);
     if (run.type === 'text' && last?.type === 'text' && hasSameFormat(run, last))
       merged[merged.length - 1] = { ...last, text: last.text + run.text };
