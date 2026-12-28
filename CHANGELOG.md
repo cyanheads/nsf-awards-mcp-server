@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.1.4](changelog/0.1.x/0.1.4.md) — 2026-12-27
+
+Search and total NSF awards across campuses by parent UEI, with separate figures for each recipient.
+
 ## [0.1.3](changelog/0.1.x/0.1.3.md) — 2026-12-24
 
 Page long publication lists, add program_officer and performance_site to search and SQL, count collaborative awards, merge no-UEI awardees, and fix filter, prefix, truncation, and float32 rounding bugs.
