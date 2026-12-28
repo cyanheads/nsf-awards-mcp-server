@@ -6,7 +6,7 @@
  */
 
 import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { CohortReader } from '@/services/cohort/cohort-reader.js';
 import type { AwardRow } from '@/services/nsf/award-mapper.js';
@@ -77,7 +77,7 @@ const world = fc.record({
 it('many calls give the result of one', async () => {
   const seen = { calls: 0, failed: 0, longest: 0, split: 0 };
   await fc.assert(
-    fc.asyncProperty(world, async (world) => {
+    fc.property(world, async (world) => {
       const { awards, count, fates, isShared, leaving, lists, openMs, pageSize } = world;
       const rows = awards.map(({ raw }) => awardRow(raw));
       const list = Array.from({ length: count }, (_, index) => ({

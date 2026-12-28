@@ -4,7 +4,7 @@
  * @module tests/services/cohort/breakdowns.property.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { expect, it } from 'vitest';
 import { type Breakdowns, summarize } from '@/services/cohort/breakdowns.js';
 import { rawAward } from '../../helpers/award-rows.js';
@@ -26,10 +26,10 @@ const groupLists = (result: Breakdowns) => ({
   byState: result.byState,
 });
 
-it('totals are those of the awards, and every list adds up to them', () => {
+it('totals are those of the awards, and every list adds up to them', async () => {
   let split = 0;
   let unsplit = 0;
-  fc.assert(
+  await fc.assert(
     fc.property(knownAwards({ maxLength: 40 }), (awards) => {
       const result = summarize(
         awards.map(({ raw }) => cohortRow(raw)),
@@ -68,10 +68,10 @@ it('totals are those of the awards, and every list adds up to them', () => {
   expect(Math.min(split, unsplit)).toBeGreaterThan(20);
 });
 
-it('one fiscal year is that year of the whole lives, and every list adds up to it', () => {
+it('one fiscal year is that year of the whole lives, and every list adds up to it', async () => {
   let paid = 0;
   let negative = 0;
-  fc.assert(
+  await fc.assert(
     fc.property(knownAwards({ maxLength: 40 }), (awards) => {
       const rows = awards.map(({ raw }) => cohortRow(raw));
       const wholeLife = summarize(rows, SCOPE);
@@ -99,8 +99,8 @@ it('one fiscal year is that year of the whole lives, and every list adds up to i
   expect(negative).toBeGreaterThan(0);
 });
 
-it('lists run from the largest amount down, then by key, and years from the oldest up', () => {
-  fc.assert(
+it('lists run from the largest amount down, then by key, and years from the oldest up', async () => {
+  await fc.assert(
     fc.property(knownAwards({ maxLength: 40 }), (awards) => {
       const result = summarize(
         awards.map(({ raw }) => cohortRow(raw)),
@@ -121,14 +121,14 @@ it('lists run from the largest amount down, then by key, and years from the olde
   );
 });
 
-it('the order of the awards changes nothing', () => {
+it('the order of the awards changes nothing', async () => {
   const shuffled = knownAwards({ maxLength: 25 }).chain((awards) =>
     fc.tuple(
       fc.constant(awards),
       fc.shuffledSubarray(awards, { maxLength: awards.length, minLength: awards.length }),
     ),
   );
-  fc.assert(
+  await fc.assert(
     fc.property(shuffled, ([awards, others]) => {
       const [first, second] = [awards, others].map((list) =>
         summarize(
@@ -142,7 +142,7 @@ it('the order of the awards changes nothing', () => {
   );
 });
 
-it('UEI joining conserves totals and stays permutation-invariant across whole-life and fiscal-year scopes', () => {
+it('UEI joining conserves totals and stays permutation-invariant across whole-life and fiscal-year scopes', async () => {
   const rowArb = fc.record({
     awardeeCountryCode: fc.constantFrom('US', 'CA', ''),
     awardeeName: fc.constantFrom(
@@ -188,7 +188,7 @@ it('UEI joining conserves totals and stays permutation-invariant across whole-li
     );
   });
 
-  fc.assert(
+  await fc.assert(
     fc.property(cohortArb, ([rows, shuffled]) => {
       for (const scope of [SCOPE, { ...SCOPE, fiscalYear: 2025 }]) {
         const first = summarize(rows, scope);

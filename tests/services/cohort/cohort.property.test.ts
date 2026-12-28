@@ -5,7 +5,7 @@
  * @module tests/services/cohort/cohort.property.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { expect, it } from 'vitest';
 import type { PageRange } from '@/services/cohort/award-list.js';
 import { summarize } from '@/services/cohort/breakdowns.js';
@@ -30,18 +30,18 @@ const step = fc.oneof(
   { arbitrary: fc.record({ pick: fc.nat() }), weight: 1 },
 );
 
-it('reads every award once, in whatever order its pages end', () => {
+it('reads every award once, in whatever order its pages end', async () => {
   let shortPages = 0;
   let failures = 0;
   let split = 0;
-  fc.assert(
+  await fc.assert(
     fc.property(
       // The list repeats these under new numbers until it holds `count` awards.
       knownAwards({ maxLength: 12, minLength: 1 }),
       fc.integer({ max: 60, min: 1 }),
       // The list each award is in, so that lists are of any size and have no order between them.
       fc.array(fc.nat(3), { maxLength: 12, minLength: 1 }),
-      fc.infiniteStream(step),
+      fc.iterator(step, { minLength: Number.POSITIVE_INFINITY }),
       (awards, count, places, steps) => {
         const rows = awards.map(({ raw }) => awardRow(raw));
         const list = Array.from({ length: count }, (_, index) => ({
@@ -65,7 +65,8 @@ it('reads every award once, in whatever order its pages end', () => {
             .map(({ id }) => id);
 
         while (done.size < list.length) {
-          const { value: next } = steps.next();
+          const { value: next, done: exhausted } = steps.next();
+          if (exhausted) throw new Error('The unlimited page generator stopped.');
           if ('size' in next) {
             const range = cohort.take(next.size);
             if (!range) {

@@ -6,7 +6,7 @@
 
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { fuzzTool } from '@cyanheads/mcp-ts-core/testing/fuzz';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { searchAwardsTool } from '@/mcp-server/tools/definitions/search-awards.tool.js';
 import { nsfHolds } from '../helpers/award-matches.js';
@@ -64,7 +64,7 @@ describe('nsf_search_awards', () => {
     const queries = newQueries();
 
     await fc.assert(
-      fc.asyncProperty(position, position, count, count, async (total, offset, limit, pageSize) => {
+      fc.property(position, position, count, count, async (total, offset, limit, pageSize) => {
         Object.assign(held, { pageSize, total });
         const result = await runToolContract(searchAwardsTool, { limit, offset });
         const { awards, next_offset, ...output } = result.structuredContent as unknown as Output;
@@ -93,7 +93,7 @@ describe('nsf_search_awards', () => {
       ['performance_site', 'perfLocation'],
     ] as const)
       await fc.assert(
-        fc.asyncProperty(name, async (value) => {
+        fc.property(name, async (value) => {
           const result = await runToolContract(searchAwardsTool, { [input]: value });
           if (result.isError) {
             expect(queries()).toEqual([]);
@@ -108,7 +108,7 @@ describe('nsf_search_awards', () => {
         { numRuns: 60, seed: SEED },
       );
     await fc.assert(
-      fc.asyncProperty(name, async (person_last_name) => {
+      fc.property(name, async (person_last_name) => {
         const result = await runToolContract(searchAwardsTool, { person_last_name });
         if (result.isError || person_last_name.trim() === '') return void queries();
         const [{ 'pi.pi_last_name': sent } = {}] = queries();

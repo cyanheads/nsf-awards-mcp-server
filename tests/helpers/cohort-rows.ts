@@ -4,7 +4,7 @@
  * @module tests/helpers/cohort-rows
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import {
   type AwardRow,
   type CohortRow,

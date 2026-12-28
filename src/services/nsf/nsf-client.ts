@@ -417,8 +417,9 @@ export class NsfClient {
   }
 
   private rateLimitError(message: string, error: McpError, pacer: Pacer): McpError {
+    const retryAfter = error.data?.retryAfter;
     const wait = Math.max(
-      secondsUntil(error.data?.retryAfter, this.now()),
+      typeof retryAfter === 'number' ? retryAfter : 0,
       pacer.cooldown.remainingMs / 1_000,
       1,
     );
@@ -458,14 +459,6 @@ function outOfTime(): McpError {
 /** The service error for an answer this server can no longer read. */
 export function formatChanged(message: string): McpError {
   return serializationError(message, { reason: 'nsf_format_changed', retryable: false });
-}
-
-/** Seconds in a `Retry-After` value, which is a number of seconds or a date; 0 without one. */
-function secondsUntil(retryAfter: unknown, now: number): number {
-  const seconds = Number(retryAfter ?? Number.NaN);
-  if (Number.isFinite(seconds)) return seconds;
-  const date = Date.parse(String(retryAfter));
-  return Number.isNaN(date) ? 0 : (date - now) / 1_000;
 }
 
 function parseJson(body: string): unknown {

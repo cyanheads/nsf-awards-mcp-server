@@ -92,7 +92,9 @@ describe('a request for awards', () => {
       'https://api.nsf.gov/services/v1/awards.json?Keyword=coral%20AND%20reef&pi.pi_last_name=De%20La%20Cruz&offset=50&rpp=25',
     );
     expect(request?.method).toBe('GET');
-    expect([...(request?.headers ?? [])]).toEqual([]);
+    expect([...(request?.headers ?? [])]).toEqual(
+      process.versions.bun ? [['accept-encoding', 'gzip, deflate, br, zstd']] : [],
+    );
   });
 
   it('encodes characters that would end a value', async () => {

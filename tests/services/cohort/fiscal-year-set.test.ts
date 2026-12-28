@@ -4,7 +4,7 @@
  * @module tests/services/cohort/fiscal-year-set.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fiscalYearInProgress, queriesOf, refusalOf } from '@/services/cohort/fiscal-year-set.js';
 import type { AwardFilterInput } from '@/services/nsf/award-filters.js';
@@ -155,7 +155,7 @@ describe('the awards of a year', () => {
     },
   );
 
-  it('are never found twice, whatever their dates', () => {
+  it('are never found twice, whatever their dates', async () => {
     const near = fc.constantFrom(
       '1900-01-01',
       '2009-09-30',
@@ -167,7 +167,7 @@ describe('the awards of a year', () => {
       '2030-01-01',
     );
     const found = new Set<string>();
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.record({ expires: near, isHistorical: fc.boolean(), made: near, starts: near }),
         (award) => {

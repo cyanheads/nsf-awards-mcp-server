@@ -4,7 +4,7 @@
  * @module tests/fuzz/query-grammar.fuzz.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { rewriteQuery } from '@/services/nsf/query-grammar.js';
 
@@ -180,12 +180,12 @@ describe("NSF's measured rules, as this file evaluates them", () => {
 });
 
 describe('rewriteQuery', () => {
-  it('sends a query that finds what the original means, or refuses it', () => {
+  it('sends a query that finds what the original means, or refuses it', async () => {
     let accepted = 0;
     let misplacedNot = 0;
     let nothingToInclude = 0;
 
-    fc.assert(
+    await fc.assert(
       fc.property(expressionOf(TERMS), documentsOf(PASSAGES), (node, texts) => {
         const query = write(node);
         const result = rewriteQuery(query);
@@ -218,7 +218,7 @@ describe('rewriteQuery', () => {
     expect(nothingToInclude).toBeGreaterThan(100);
   });
 
-  it('finds every spelling of a term, less what there was no room for', () => {
+  it('finds every spelling of a term, less what there was no room for', async () => {
     const outcomes = { exempt: 0, noRoom: 0, refused: 0, whole: 0 };
     /** The letters NSF gets for a term as it was typed. */
     const asSent = (term: string) => term.replaceAll('ﬁ', 'fi');
@@ -234,7 +234,7 @@ describe('rewriteQuery', () => {
       return { ...node, operands: node.operands.map(inPlainWords) };
     };
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         expressionOf([...SPELLED.keys()]),
         documentsOf(SPELLED_PASSAGES),
@@ -280,7 +280,7 @@ describe('rewriteQuery', () => {
     expect(outcomes.refused).toBeGreaterThan(100);
   });
 
-  it('sends only plain words, quoted phrases, and operators, whatever it is given', () => {
+  it('sends only plain words, quoted phrases, and operators, whatever it is given', async () => {
     const fragment = fc.oneof(
       fc.string({ maxLength: 8, unit: 'grapheme' }),
       fc.constantFrom(
@@ -314,7 +314,7 @@ describe('rewriteQuery', () => {
       ),
     );
     const outcomes = new Set<boolean>();
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(fragment, { maxLength: 20 }),
         fc.constantFrom(' ', ''),
@@ -333,7 +333,7 @@ describe('rewriteQuery', () => {
     expect(outcomes).toEqual(new Set([true, false]));
   });
 
-  it('handles Hawaiian ʻokina and trailing ? invariants across random Boolean combinations', () => {
+  it('handles Hawaiian ʻokina and trailing ? invariants across random Boolean combinations', async () => {
     const trailingTerms = [
       'matter?',
       'gene?',
@@ -346,7 +346,7 @@ describe('rewriteQuery', () => {
       'coral',
     ];
     let checked = 0;
-    fc.assert(
+    await fc.assert(
       fc.property(expressionOf(trailingTerms), (node) => {
         const query = write(node);
         const result = rewriteQuery(query);

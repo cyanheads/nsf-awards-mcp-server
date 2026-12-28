@@ -5,7 +5,7 @@
  */
 
 import { fuzzTool } from '@cyanheads/mcp-ts-core/testing/fuzz';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { dataframeDescribeTool } from '@/mcp-server/tools/definitions/dataframe-describe.tool.js';
 import { dataframeDropTool } from '@/mcp-server/tools/definitions/dataframe-drop.tool.js';
@@ -44,7 +44,7 @@ it('the tables of any set hold its totals, award by award and year by year', asy
   const paced = nsfSends(nsf, []);
   let canvasId: string | undefined;
   await fc.assert(
-    fc.asyncProperty(knownAwards({ maxLength: 40, minLength: 1 }), async (awards) => {
+    fc.property(knownAwards({ maxLength: 40, minLength: 1 }), async (awards) => {
       const known = awards.filter((award) => award.cents !== undefined);
       fc.pre(known.length > 0 && known.length >= awards.length / 2);
       paced.awards = awards.map(({ raw }) => raw);

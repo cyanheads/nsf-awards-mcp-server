@@ -3,7 +3,7 @@
  * @module tests/services/nsf/award-numbers.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { isAwardNumbers, readAwardNumbers } from '@/services/nsf/award-numbers.js';
 import { growth } from '../../helpers/count-steps.js';
@@ -350,14 +350,14 @@ describe('a doubtful reading', () => {
     ]);
   });
 
-  it('repeats nothing but letters, digits, spaces, and known punctuation', () => {
+  it('repeats nothing but letters, digits, spaces, and known punctuation', async () => {
     const part = fc.constantFrom(
       ...['923988', '2014279', 'BSF-', 'OPP', 'NSF ', 'No. ', '#', ' ', '\n', ', ', '(', ')'],
       ...[`${PAGE}923988`, 'https://nsf.gov/jane@example.edu/206-555-0100?AWD_ID=923988'],
       ...['jane@example.edu', '\u00E9', '*', '\u2013', '&x=<b>', 'ASST_NON_923988_049'],
     );
     let doubts = 0;
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(part, { maxLength: 6, minLength: 1 }), (parts) => {
         for (const doubtful of doubtsIn(parts.join(''))) {
           doubts++;

@@ -3,7 +3,7 @@
  * @module tests/services/nsf/plain-text.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { decodeEntities, plainAbstract, plainTitle } from '@/services/nsf/plain-text.js';
 import { growth } from '../../helpers/count-steps.js';
@@ -252,7 +252,7 @@ describe('plainTitle', () => {
     });
   });
 
-  it('loses no letter, digit, or sign, whatever tags stand between them', () => {
+  it('loses no letter, digit, or sign, whatever tags stand between them', async () => {
     const words = ['O', 'Fe', '10', '-', '/', '(', ')', ',', 'x<y', '<RHO>', 'A&M', 'of', '^', 's'];
     const names = ['sub', 'sup', 'em', 'math', 'msup', 'mn', 'mrow', 'mmultiscripts', 'msubsup'];
     const tags = names.flatMap((name) => [`<${name}>`, `</${name}>`]);
@@ -264,7 +264,7 @@ describe('plainTitle', () => {
     );
     /** Everything but the spaces, the marks this adds, and the order, which a prescript changes. */
     const kept = (text: string) => [...text.replace(/[\s^…]/g, '')].sort().join('');
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(part, { maxLength: 60 }), (parts) => {
         const raw = parts.map((each) => (typeof each === 'string' ? each : each.text)).join('');
         const text = parts.filter((each) => typeof each === 'string').join('');

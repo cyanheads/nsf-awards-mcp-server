@@ -4,7 +4,7 @@
  * @module tests/services/cohort/start-windows.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { CountedList } from '@/services/cohort/award-list.js';
 import { StartWindows } from '@/services/cohort/start-windows.js';
@@ -473,7 +473,7 @@ it('the windows of any set hold each start date once, inside the days of the cal
   );
   const bound = fc.option(day, { nil: undefined });
   await fc.assert(
-    fc.asyncProperty(
+    fc.property(
       fc.array(fc.tuple(day, awards), { maxLength: 25, minLength: 4, size: 'max' }),
       bound,
       bound,

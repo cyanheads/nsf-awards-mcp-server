@@ -5,7 +5,7 @@
  */
 
 import { fuzzTool } from '@cyanheads/mcp-ts-core/testing/fuzz';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { analyzeFundingTool } from '@/mcp-server/tools/definitions/analyze-funding.tool.js';
 import {
@@ -49,7 +49,7 @@ describe('nsf_analyze_funding', () => {
     const paced = nsfSends(nsf, [], { isDated: true });
     let paid = 0;
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         knownAwards({ maxLength: 40, minLength: 1 }),
         fc.integer({ max: 6, min: 1 }),
         fc.integer({ max: 2027, min: 2017 }),
@@ -90,7 +90,7 @@ describe('nsf_analyze_funding', () => {
   it('pages every group of every list once, and the money adds up', async () => {
     const paced = nsfSends(nsf, []);
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         knownAwards({ maxLength: 40, minLength: 1 }),
         fc.integer({ max: 6, min: 1 }),
         async (awards, top) => {

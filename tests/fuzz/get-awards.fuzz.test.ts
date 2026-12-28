@@ -6,7 +6,7 @@
 
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { fuzzTool } from '@cyanheads/mcp-ts-core/testing/fuzz';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { getAwardsTool } from '@/mcp-server/tools/definitions/get-awards.tool.js';
 import { awardsBody, rawAward } from '../helpers/award-rows.js';
@@ -86,7 +86,7 @@ describe('nsf_get_awards', () => {
       );
 
       await fc.assert(
-        fc.asyncProperty(
+        fc.property(
           fc.array(asked, { maxLength: 60, minLength: 1 }),
           fc.uniqueArray(junk),
           async (valid, malformed) => {
@@ -129,7 +129,7 @@ describe('nsf_get_awards', () => {
     });
 
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.integer({ max: 320, min: 0 }),
         fc.integer({ max: 350, min: 0 }),
         fc.integer({ max: 350, min: 1 }),
