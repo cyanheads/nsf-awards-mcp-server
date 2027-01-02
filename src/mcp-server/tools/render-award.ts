@@ -31,6 +31,7 @@ function renderCommon(
     ]),
     joinFields([
       field('PI', award.pi ?? 'not given'),
+      field('PI ID', award.pi_id),
       field('Co-PIs', award.co_pis.join('; ')),
       field('Former investigators', award.former_investigators.join('; ')),
     ]),
@@ -40,7 +41,10 @@ function renderCommon(
       field('Parent UEI', awardee.parent_uei),
     ]),
     joinFields([
-      field('Managing program', award.managing_program_code),
+      field(
+        'Managing program',
+        [award.managing_program_code, award.managing_program_name].filter(Boolean).join(' '),
+      ),
       field('Programs', award.program_names),
       field('Program officer', award.program_officer),
       field('Directorate', award.directorate),

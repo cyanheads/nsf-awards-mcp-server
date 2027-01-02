@@ -108,6 +108,40 @@ describe('renderSummary', () => {
   it('uses the number as the link text of an award with a blank title', () => {
     expect(renderSummary(toSummary(read(rawAward({ title: ' ' }))))).toMatch(/^### \[2400001\]\(/);
   });
+
+  it('renders managing_program_code beside managing_program_name, or bare when unnamed', () => {
+    const named = renderSummary(toSummary(read(rawAward({ managingPec: '191Y00' }))));
+    expect(named).toContain('**Managing program:** 191Y00 Racial Equity in STEM Ed');
+
+    const detailNamed = renderDetail(toDetail(read(rawAward({ managingPec: '191Y00' })), []));
+    expect(detailNamed).toContain('**Managing program:** 191Y00 Racial Equity in STEM Ed');
+
+    const bare = renderSummary(toSummary(read(rawAward({ managingPec: '370Y00' }))));
+    expect(bare).toContain('**Managing program:** 370Y00 · **Programs:**');
+
+    const escaped = renderSummary(
+      toSummary(read(rawAward({ fundProgramName: 'A *Star* Program', managingPec: '165000' }))),
+    );
+    expect(escaped).toContain('**Managing program:** 165000 A \\*Star\\* Program');
+  });
+
+  it('renders PI ID on the people line when present, even without PI, and omits it when absent', () => {
+    const withBoth = renderSummary(toSummary(read(rawAward({ piId: '000197912' }))));
+    expect(withBoth).toContain('**PI:** Avery Q Lindqvist · **PI ID:** 000197912 · **Co-PIs:**');
+    const detailWithBoth = renderDetail(toDetail(read(rawAward({ piId: '000197912' })), []));
+    expect(detailWithBoth).toContain(
+      '**PI:** Avery Q Lindqvist · **PI ID:** 000197912 · **Co-PIs:**',
+    );
+
+    const orphan = renderSummary(
+      toSummary(read(rawAward({ coPDPI: [], pdPIName: '', pi: [], piId: '000252612' }))),
+    );
+    expect(orphan).toContain('**PI:** not given · **PI ID:** 000252612\\');
+
+    const withoutId = renderSummary(toSummary(read(rawAward({ piId: '' }))));
+    expect(withoutId).toContain('**PI:** Avery Q Lindqvist · **Co-PIs:**');
+    expect(withoutId).not.toContain('PI ID');
+  });
 });
 
 describe('unreadableMoneyNotice', () => {

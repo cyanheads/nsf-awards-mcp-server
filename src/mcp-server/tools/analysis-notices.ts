@@ -69,7 +69,7 @@ export function finishedNotices(cohort: Cohort, breakdowns: Breakdowns): Notices
       ? []
       : yearNotices(fiscalYear, applied, breakdowns, shown.awardsRead)),
     applied.person_last_name !== undefined &&
-      'Matches are by name and can mix different people, so this is not yet the total of one person; narrow it by awardee or division.',
+      'Matches are by name and can mix different people, so this is not yet the total of one person; narrow it by awardee or division, or compare lead investigators by pi_id.',
     unreadable.length > 0 &&
       `${awards(unreadable.length)} left out of every figure, because NSF's money field could not be read: ${unreadable.join(', ')}. See ${unreadable.length === 1 ? 'it' : 'each'} at its nsf.gov award page.`,
     datesNotice(applied),

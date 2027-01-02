@@ -43,7 +43,7 @@ const PUBLICATIONS_LIMIT_CAP = 250;
 export const getAwardsTool = tool(NAME, {
   title: 'Get NSF award records',
   description:
-    "Get full NSF award records by number, including the abstract, investigators, awardee, performance site, program and reference codes, and obligations by fiscal year. Set include for long sections such as publications (citations with DOIs and free full-text links, paged with publications_offset and publications_limit) and the project outcomes report. obligated_amount uses the yearly sum, including money NSF took back, even if rounding puts it slightly above NSF's reported_obligated. A larger excess or missing lines leave the reported total without a yearly split. Unmatched numbers appear in not_found. Check notice for numbers that may identify a different award than intended.",
+    "Get full NSF award records by number, including the abstract, investigators, awardee, performance site, program and reference codes, and obligations by fiscal year. Set include for long sections such as publications (citations with DOIs and free full-text links, paged with publications_offset and publications_limit) and the project outcomes report. obligated_amount uses the yearly sum, net of money NSF took back, even if rounding puts it slightly above NSF's reported_obligated (which can still include money NSF took back). A larger excess or missing lines leave the reported total without a yearly split. Unmatched numbers appear in not_found. Check notice for numbers that may identify a different award than intended.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     ids: z

@@ -277,7 +277,7 @@ describe('a page', () => {
     const page = { limit: 1_000 };
     const { output } = await query(canvas_id, `SELECT * FROM ${awards_table} ORDER BY id`, page);
     expect(output.rows).toHaveLength(1_000);
-    expect(output.columns).toHaveLength(30);
+    expect(output.columns).toHaveLength(33);
     expect(output.next_offset).toBe(1_000);
     expect(output.rows.map(({ id }) => id)).toEqual(
       Array.from({ length: 1_000 }, (_, index) => String(2_400_000 + index)),

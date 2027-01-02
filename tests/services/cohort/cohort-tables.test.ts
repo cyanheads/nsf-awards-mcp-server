@@ -114,11 +114,14 @@ describe('the awards table', () => {
         expiration_date: '2027-09-30',
         id: '2400001',
         managing_program_code: '165000',
+        managing_program_name: 'BIOLOGICAL OCEANOGRAPHY',
         obligated_amount: 500_000,
+        performance_country: 'United States',
         performance_district: 'WA07',
         performance_site: 'Northfield State University',
         performance_state: 'WA',
         pi: 'Avery Q Lindqvist',
+        pi_id: '000900001',
         program_element_codes: '165000',
         program_names: 'BIOLOGICAL OCEANOGRAPHY',
         program_officer: 'Morgan Tellier',
@@ -146,7 +149,7 @@ describe('the awards table', () => {
       terminated: false,
       title: 'Untitled',
     });
-    expect(Object.keys(row)).toHaveLength(30);
+    expect(Object.keys(row)).toHaveLength(33);
   });
 
   it('has the same types when the first rows are all NULL', async () => {
@@ -165,6 +168,7 @@ describe('the awards table', () => {
       'id VARCHAR',
       'title VARCHAR',
       'pi VARCHAR',
+      'pi_id VARCHAR',
       'awardee VARCHAR',
       'awardee_kind VARCHAR',
       'awardee_uei VARCHAR',
@@ -173,11 +177,13 @@ describe('the awards table', () => {
       'awardee_country VARCHAR',
       'performance_site VARCHAR',
       'performance_state VARCHAR',
+      'performance_country VARCHAR',
       'performance_district VARCHAR',
       'directorate VARCHAR',
       'division VARCHAR',
       'division_code VARCHAR',
       'managing_program_code VARCHAR',
+      'managing_program_name VARCHAR',
       'program_names VARCHAR',
       'program_officer VARCHAR',
       'program_element_codes VARCHAR',
@@ -225,6 +231,41 @@ describe('the awards table', () => {
     ]);
   });
 
+  it('keeps pi_id with leading zeros, even without pi, and NULL when absent or blank', async () => {
+    const tables = await staged([
+      rawAward({ id: '2400001', piId: '000163637' }),
+      rawAward({ coPDPI: [], id: '9705236', pdPIName: '', pi: [], piId: '000252612' }),
+      rawAward({ id: '49100422C0021', piId: '', transType: 'Contract' }),
+    ]);
+    expect(
+      await rowsOf(tables, `SELECT id, pi, pi_id FROM ${tables.awardsTable} ORDER BY id`),
+    ).toEqual([
+      { id: '2400001', pi: 'Avery Q Lindqvist', pi_id: '000163637' },
+      { id: '49100422C0021', pi: 'Avery Q Lindqvist', pi_id: null },
+      { id: '9705236', pi: null, pi_id: '000252612' },
+    ]);
+  });
+
+  it('names performance_country for organizations from all FIPS codes and NULL when absent or unknown', async () => {
+    const tables = await staged([
+      rawAward({ id: '2400001', perfCountryCode: 'GM' }),
+      rawAward({ id: '2400002', perfCountryCode: 'ge' }),
+      rawAward({ id: '2400003', perfCountryCode: 'UK' }),
+      rawAward({ id: '2400004', perfCountryCode: 'XU' }),
+      rawAward({ id: '2400005', perfCountryCode: '' }),
+    ]);
+    expect(
+      await rowsOf(
+        tables,
+        `SELECT performance_country AS country, COUNT(*)::INTEGER AS n FROM ${tables.awardsTable} GROUP BY 1 ORDER BY 1`,
+      ),
+    ).toEqual([
+      { country: 'Germany', n: 2 },
+      { country: 'United Kingdom', n: 1 },
+      { country: null, n: 2 },
+    ]);
+  });
+
   it('counts a fiscal year from October', async () => {
     const tables = await staged([
       rawAward({ date: '09/30/2024', id: '2400001' }),
@@ -260,6 +301,51 @@ describe('the awards table', () => {
     ).toEqual([
       { active: true, terminated: true },
       { active: false, terminated: false },
+    ]);
+  });
+
+  it('populates managing_program_name from cohort names and PROGRAM_ELEMENT_NAMES, leaving unknown and blank NULL', async () => {
+    const tables = await staged([
+      rawAward({
+        fundProgramName: 'APPLIED INVENTION',
+        id: '2400001',
+        managingPec: '118100',
+        progEleCode: '118100',
+      }),
+      rawAward({
+        fundProgramName: 'OTHER PROGRAM',
+        id: '2400002',
+        managingPec: '191Y00',
+        progEleCode: '797000',
+      }),
+      rawAward({
+        fundProgramName: 'INFRASTRUCTURE PROGRAM, ALGEBRA,NUMBER THEORY,AND COM',
+        id: '2400003',
+        managingPec: '126400',
+        progEleCode: '126000, 126400',
+      }),
+      rawAward({
+        fundProgramName: 'OTHER PROGRAM',
+        id: '2400004',
+        managingPec: '370Y00',
+        progEleCode: '797000',
+      }),
+      rawAward({
+        id: '2400005',
+        managingPec: '',
+      }),
+    ]);
+    expect(
+      await rowsOf(
+        tables,
+        `SELECT id, managing_program_code AS code, managing_program_name AS name FROM ${tables.awardsTable} ORDER BY id`,
+      ),
+    ).toEqual([
+      { code: '118100', id: '2400001', name: 'APPLIED INVENTION' },
+      { code: '191Y00', id: '2400002', name: 'Racial Equity in STEM Ed' },
+      { code: '126400', id: '2400003', name: 'ALGEBRA,NUMBER THEORY,AND COM' },
+      { code: '370Y00', id: '2400004', name: null },
+      { code: null, id: '2400005', name: null },
     ]);
   });
 });
@@ -316,10 +402,10 @@ describe('money', () => {
 });
 
 describe('a person', () => {
-  it('has a state and a name, and no city, district, or UEI', async () => {
+  it('has a state and a name, and no city, district, or UEI, with host country only for a host institution', async () => {
     const tables = await staged([
-      rawFellow({ id: '2400001', parentUeiNumber: 'ABCDEFGHJKL2' }),
-      rawFellow({ id: '2400002', perfLocation: 'Fellowships' }),
+      rawFellow({ id: '2400001', parentUeiNumber: 'ABCDEFGHJKL2', perfCountryCode: 'UK' }),
+      rawFellow({ id: '2400002', perfCountryCode: 'SW', perfLocation: 'Fellowships' }),
       rawFellow({
         id: '2400003',
         perfCountryCode: 'SW',
@@ -329,7 +415,7 @@ describe('a person', () => {
     ]);
     const rows = await rowsOf(
       tables,
-      `SELECT awardee, awardee_kind, awardee_uei, awardee_parent_uei, awardee_state, awardee_country, performance_site, performance_state, performance_district, program_officer FROM ${tables.awardsTable} ORDER BY id`,
+      `SELECT pi_id, awardee, awardee_kind, awardee_uei, awardee_parent_uei, awardee_state, awardee_country, performance_site, performance_state, performance_country, performance_district, program_officer FROM ${tables.awardsTable} ORDER BY id`,
     );
     const fellow = {
       awardee: 'Marisol Vantongeren',
@@ -339,27 +425,35 @@ describe('a person', () => {
       awardee_uei: null,
       awardee_parent_uei: null,
       performance_district: null,
+      pi_id: '000900001',
       program_officer: 'Morgan Tellier',
     };
     expect(rows).toEqual([
       // The site is the fellow, then NSF's placeholder, then a host institution.
-      { ...fellow, performance_site: null, performance_state: null },
-      { ...fellow, performance_site: null, performance_state: null },
-      { ...fellow, performance_site: 'Riverbend Institute', performance_state: 'OR' },
+      { ...fellow, performance_country: null, performance_site: null, performance_state: null },
+      { ...fellow, performance_country: null, performance_site: null, performance_state: null },
+      {
+        ...fellow,
+        performance_country: 'Sweden',
+        performance_site: 'Riverbend Institute',
+        performance_state: 'OR',
+      },
     ]);
   });
 
   it('is in no table of a district', async () => {
     const tables = await staged(
       [
-        rawAward({ id: '2400001' }),
-        rawFellow({ id: '2400002', transType: 'Standard Grant' }),
-        rawFellow({ id: '2400003', perfLocation: 'Riverbend Institute' }),
+        rawAward({ id: '2400001', piId: '000900001' }),
+        rawFellow({ id: '2400002', piId: '000988776', transType: 'Standard Grant' }),
+        rawFellow({ id: '2400003', perfLocation: 'Riverbend Institute', piId: '000988777' }),
       ],
       { filters: filtersOf({ performance_district: 'WA07' }) },
     );
     const { awardsTable, obligationsTable } = tables;
-    expect(await rowsOf(tables, `SELECT id FROM ${awardsTable}`)).toEqual([{ id: '2400001' }]);
+    expect(await rowsOf(tables, `SELECT id, pi_id FROM ${awardsTable}`)).toEqual([
+      { id: '2400001', pi_id: '000900001' },
+    ]);
     expect(await rowsOf(tables, `SELECT DISTINCT award_id FROM ${obligationsTable}`)).toEqual([
       { award_id: '2400001' },
     ]);

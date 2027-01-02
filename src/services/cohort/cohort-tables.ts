@@ -27,6 +27,7 @@ const AWARD_COLUMNS = {
   id: 'VARCHAR',
   title: 'VARCHAR',
   pi: 'VARCHAR',
+  pi_id: 'VARCHAR',
   awardee: 'VARCHAR',
   awardee_kind: 'VARCHAR',
   awardee_uei: 'VARCHAR',
@@ -35,11 +36,13 @@ const AWARD_COLUMNS = {
   awardee_country: 'VARCHAR',
   performance_site: 'VARCHAR',
   performance_state: 'VARCHAR',
+  performance_country: 'VARCHAR',
   performance_district: 'VARCHAR',
   directorate: 'VARCHAR',
   division: 'VARCHAR',
   division_code: 'VARCHAR',
   managing_program_code: 'VARCHAR',
+  managing_program_name: 'VARCHAR',
   program_names: 'VARCHAR',
   program_officer: 'VARCHAR',
   program_element_codes: 'VARCHAR',
@@ -70,12 +73,16 @@ type TableRow<Columns> = Record<keyof Columns, boolean | number | string | undef
 const schemaOf = (columns: Record<string, ColumnType>): ColumnSchema[] =>
   Object.entries(columns).map(([name, type]) => ({ name, type }));
 
-function toAwardRow(award: TotaledRow): TableRow<typeof AWARD_COLUMNS> {
+function toAwardRow(
+  award: TotaledRow,
+  programNames: ReadonlyMap<string, string>,
+): TableRow<typeof AWARD_COLUMNS> {
   const { awardDate, awardee, directorate, division, money } = award;
   return {
     id: award.id,
     title: award.title,
     pi: award.pi,
+    pi_id: award.piId,
     awardee: awardee.name,
     awardee_kind: awardee.kind,
     awardee_uei: awardee.kind === 'organization' ? awardee.uei : undefined,
@@ -84,11 +91,13 @@ function toAwardRow(award: TotaledRow): TableRow<typeof AWARD_COLUMNS> {
     awardee_country: award.country,
     performance_site: award.performanceSite,
     performance_state: award.performanceState,
+    performance_country: award.performanceCountry,
     performance_district: award.performanceDistrict,
     directorate: directorate.abbreviation,
     division: division.abbreviation,
     division_code: division.code,
     managing_program_code: award.managingProgram,
+    managing_program_name: award.managingProgram && programNames.get(award.managingProgram),
     program_names: award.programNames,
     program_officer: award.programOfficer,
     program_element_codes: award.elementCodes,
@@ -260,11 +269,20 @@ export class CohortTables {
         .padStart(6, '0');
       const awardsTable = `awards_${suffix}`;
       const obligationsTable = `obligations_${suffix}`;
+      const programNames = new Map(
+        breakdowns.byProgram.flatMap(({ key, label }) =>
+          key && label ? [[key, label] as const] : [],
+        ),
+      );
       try {
-        await instance.registerTable(awardsTable, awards.values().map(toAwardRow), {
-          schema: schemaOf(AWARD_COLUMNS),
-          signal,
-        });
+        await instance.registerTable(
+          awardsTable,
+          awards.values().map((award) => toAwardRow(award, programNames)),
+          {
+            schema: schemaOf(AWARD_COLUMNS),
+            signal,
+          },
+        );
         await instance.registerTable(obligationsTable, awards.values().flatMap(toObligationRows), {
           schema: schemaOf(OBLIGATION_COLUMNS),
           signal,

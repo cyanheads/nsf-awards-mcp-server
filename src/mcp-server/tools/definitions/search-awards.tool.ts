@@ -284,7 +284,7 @@ export const searchAwardsTool = tool(NAME, {
         'Pages in this order can repeat or miss an award. For a complete list, use sort award_number.',
       total > 0 &&
         applied.person_last_name !== undefined &&
-        'Matches are by name and can mix different people; compare awardee and field.',
+        'Matches are by name and can mix different people; compare pi_id (for the lead investigator), awardee, and field.',
       inDistrict && INDIVIDUALS_LEFT_OUT,
       inDistrict &&
         !isCountedHere &&

@@ -11,6 +11,7 @@ import { countryName } from './countries.js';
 import { foldName } from './fold-name.js';
 import { hasContent, htmlToMarkdown } from './html-to-markdown.js';
 import { decodeEntities, plainAbstract, plainTitle } from './plain-text.js';
+import { PROGRAM_ELEMENT_NAMES } from './program-codes.js';
 import { publicationIdentifiers } from './publication-identifiers.js';
 import { FELLOWSHIP, postalState } from './reference-data.js';
 
@@ -175,6 +176,7 @@ const awardRow = z.object({
   perfCountryCode: code,
   perfDistrictCode: districtCode,
   pdPIName: line,
+  piId: line,
   piLastName: line,
   pi: people,
   coPDPI: people,
@@ -365,6 +367,12 @@ const summaryShape = {
   id: z.string().describe('Award number.'),
   title: z.string().optional().describe('Award title.'),
   pi: z.string().optional().describe('Principal investigator.'),
+  pi_id: z
+    .string()
+    .optional()
+    .describe(
+      "NSF's ID for the lead investigator, who can differ from the person searched for or remain a former PI after a transfer. One ID is one person, though NSF gave some people two.",
+    ),
   co_pis: z.array(z.string()).describe('Co-investigators.'),
   former_investigators: z.array(z.string()).describe('Investigators who have left the award.'),
   awardee: z.object(awardeeShape).describe('Who received the award.'),
@@ -372,6 +380,10 @@ const summaryShape = {
     .string()
     .optional()
     .describe('Code of the program that manages the award, for programs.'),
+  managing_program_name: z
+    .string()
+    .optional()
+    .describe('Name of the program that manages the award.'),
   program_names: z
     .string()
     .optional()
@@ -469,7 +481,10 @@ export const AwardDetailSchema = z.object({
       name: z.string().optional().describe('Institution or place.'),
       city: z.string().optional().describe('City.'),
       state: z.string().optional().describe(STATE_DESCRIPTION),
-      country: z.string().optional().describe('Country. Absent when it is not known.'),
+      country: z
+        .string()
+        .optional()
+        .describe('Country, for performance_country. Absent when it is not known.'),
       congressional_district: z
         .string()
         .optional()
@@ -625,6 +640,8 @@ export interface CohortRow {
   id: string;
   managingProgram: string | undefined;
   money: AwardMoney | undefined;
+  /** For a person, only the country of a host institution. */
+  performanceCountry: string | undefined;
   /** Never a person's. */
   performanceDistrict: string | undefined;
   /** For a person, only the name of a host institution. */
@@ -632,6 +649,7 @@ export interface CohortRow {
   /** For a person, only the state of a host institution. */
   performanceState: string | undefined;
   pi: string | undefined;
+  piId: string | undefined;
   /** Names of the programs in `elementCodes`, as NSF joins them: with commas, which a name can hold. */
   programNames: string | undefined;
   programOfficer: string | undefined;
@@ -653,6 +671,7 @@ export function toCohortRow(row: AwardRow): CohortRow {
     id: row.id,
     title: row.title && maskContacts(row.title),
     pi: investigatorsOf(row).pi,
+    piId: row.piId,
     awardDate: row.date,
     startDate: row.startDate,
     expirationDate: row.expDate,
@@ -688,6 +707,7 @@ export function toCohortRow(row: AwardRow): CohortRow {
     state: row.awardeeStateCode,
     performanceSite: site?.name,
     performanceState: site?.state,
+    performanceCountry: site?.country,
     performanceDistrict: site?.congressional_district,
     money: row.money,
     estimatedCents: row.estimatedTotalAmt || undefined,
@@ -740,6 +760,7 @@ function toCommon(row: AwardRow): Omit<AwardSummary, 'abstract_snippet' | 'perfo
     id: row.id,
     title: row.title && maskContacts(row.title),
     ...investigatorsOf(row),
+    pi_id: row.piId,
     awardee: {
       name: row.awardeeName,
       kind: holder,
@@ -750,6 +771,7 @@ function toCommon(row: AwardRow): Omit<AwardSummary, 'abstract_snippet' | 'perfo
       parent_uei: row.parentUeiNumber,
     },
     managing_program_code: row.managingPec,
+    managing_program_name: managingProgramNameOf(row),
     program_names: row.fundProgramName,
     program_officer: row.poName,
     directorate: row.dirAbbr,
@@ -767,6 +789,23 @@ function toCommon(row: AwardRow): Omit<AwardSummary, 'abstract_snippet' | 'perfo
     has_project_outcomes: hasContent(row.projectOutComesReport ?? ''),
     award_url: `https://www.nsf.gov/awardsearch/show-award/?AWD_ID=${encodeURIComponent(row.id)}`,
   };
+}
+
+function managingProgramNameOf({
+  fundProgramName,
+  managingPec,
+  progEleCode,
+}: Pick<AwardRow, 'fundProgramName' | 'managingPec' | 'progEleCode'>): string | undefined {
+  if (!managingPec) return;
+  if (fundProgramName) {
+    if (progEleCode.length === 1 && progEleCode[0] === managingPec) return fundProgramName;
+    const names = fundProgramName.split(',').map((name) => name.trim());
+    if (names.length === progEleCode.length) {
+      const index = progEleCode.indexOf(managingPec);
+      if (index !== -1 && names[index]) return names[index];
+    }
+  }
+  return PROGRAM_ELEMENT_NAMES.get(managingPec);
 }
 
 /** For a person, the site is reported only when it is a host institution, and never its city. */

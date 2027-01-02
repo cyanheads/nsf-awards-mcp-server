@@ -79,6 +79,19 @@ const UNKNOWN =
 const numbers = (count: number) =>
   Array.from({ length: count }, (_, index) => String(2_500_000 + index));
 
+describe('description', () => {
+  it('states obligated_amount is net of money NSF took back while reported_obligated can still include it', () => {
+    const description = getAwardsTool.description;
+    expect(description).not.toMatch(/including money NSF took back/i);
+    expect(description).toContain(
+      'obligated_amount uses the yearly sum, net of money NSF took back',
+    );
+    expect(description).toContain('rounding');
+    expect(description).toContain('missing lines');
+    expect(description).toMatch(/reported_obligated[^.]*can still include money NSF took back/);
+  });
+});
+
 describe('award numbers', () => {
   it.each([
     ['2400001', '2400001'],
@@ -878,7 +891,7 @@ describe('content[]', () => {
     expect(text).toMatch(/PI:\W+not given/);
     expect(text).not.toMatch(/undefined|null|NaN|\$/);
     expect(text).not.toMatch(
-      /Obligated|UEI|Managing program|Division|ALN|Awarded:|Starts|Expires|Performance site|Program officer|Abstract|Estimated|Status note/,
+      /PI ID|Obligated|UEI|Managing program|Division|ALN|Awarded:|Starts|Expires|Performance site|Program officer|Abstract|Estimated|Status note/,
     );
   });
 
@@ -888,6 +901,84 @@ describe('content[]', () => {
     expect(text).toContain(
       '### [Coral reef recovery after bleaching](<https://www.nsf.gov/awardsearch/show-award/?AWD_ID=2400001>)',
     );
+  });
+
+  it('populates managing_program_name on both surfaces when managingPec is omitted from progEleCode or comma-bearing', async () => {
+    nsfHolds([
+      rawAward({
+        fundProgramName: 'OTHER PROGRAM',
+        id: '2400001',
+        managingPec: '191Y00',
+        progEleCode: '797000',
+      }),
+      rawAward({
+        fundProgramName: 'INFRASTRUCTURE PROGRAM, ALGEBRA,NUMBER THEORY,AND COM',
+        id: '2400002',
+        managingPec: '126400',
+        progEleCode: '126000, 126400',
+      }),
+      rawAward({
+        fundProgramName: 'OTHER PROGRAM',
+        id: '2400003',
+        managingPec: '370Y00',
+        progEleCode: '797000',
+      }),
+    ]);
+    const { output, text } = await getAwards(['2400001', '2400002', '2400003']);
+    expect(output.awards[0]).toMatchObject({
+      managing_program_code: '191Y00',
+      managing_program_name: 'Racial Equity in STEM Ed',
+    });
+    expect(output.awards[1]).toMatchObject({
+      managing_program_code: '126400',
+      managing_program_name: 'ALGEBRA,NUMBER THEORY,AND COM',
+    });
+    expect(output.awards[2]).toMatchObject({ managing_program_code: '370Y00' });
+    expect(output.awards[2]).not.toHaveProperty('managing_program_name');
+    expect(text).toContain('**Managing program:** 191Y00 Racial Equity in STEM Ed');
+    expect(text).toContain('**Managing program:** 126400 ALGEBRA,NUMBER THEORY,AND COM');
+    expect(text).toContain('**Managing program:** 370Y00 · **Programs:**');
+    expect(nsf.requests).toHaveLength(1);
+  });
+
+  it('returns pi_id with leading zeros, even without pi, and omits it when absent on both surfaces', async () => {
+    nsfHolds([
+      // PI transfer shape (2203621): current PI differs from retained former PI's piId.
+      rawAward({
+        id: '2203621',
+        pdPIName: 'Avery Q Lindqvist',
+        pi: ['Avery Q Lindqvist null', 'Noor Vasquez-Hale (Former) null'],
+        piId: '000197912',
+      }),
+      // Historical 1995-1997 shape (9705236): piId present while pdPIName and pi are absent.
+      rawAward({
+        id: '9705236',
+        pdPIName: '',
+        pi: [],
+        coPDPI: [],
+        piId: '000252612',
+      }),
+      // Older fellowship without piId (live shape 0938784).
+      rawAward({
+        id: '0938784',
+        piId: '',
+        transType: 'Fellowship Award',
+      }),
+    ]);
+    const { output, text } = await getAwards(['2203621', '9705236', '0938784']);
+    expect(output.awards[0]).toMatchObject({
+      id: '2203621',
+      pi: 'Avery Q Lindqvist',
+      pi_id: '000197912',
+    });
+    expect(output.awards[1]).toMatchObject({ id: '9705236', pi_id: '000252612' });
+    expect(output.awards[1]).not.toHaveProperty('pi');
+    expect(output.awards[2]).toMatchObject({ id: '0938784' });
+    expect(output.awards[2]).not.toHaveProperty('pi_id');
+    const sections = text.split('### ').slice(1);
+    expect(sections[0]).toContain('**PI:** Avery Q Lindqvist · **PI ID:** 000197912');
+    expect(sections[1]).toContain('**PI:** not given · **PI ID:** 000252612');
+    expect(sections[2]).not.toContain('PI ID');
   });
 
   it('fences an abstract with more backticks than it holds', async () => {

@@ -222,6 +222,7 @@ describe('a full record', () => {
       id: '2400001',
       latest_amendment_date: '2025-08-01',
       managing_program_code: '165000',
+      managing_program_name: 'BIOLOGICAL OCEANOGRAPHY',
       obligated_amount: 500_000,
       obligations_by_fiscal_year: [
         { amount: 300_000, fiscal_year: 2024 },
@@ -235,6 +236,7 @@ describe('a full record', () => {
         country: 'United States',
       },
       pi: 'Avery Q Lindqvist',
+      pi_id: '000900001',
       program_element_codes: ['165000'],
       program_names: 'BIOLOGICAL OCEANOGRAPHY',
       program_officer: 'Morgan Tellier',
@@ -385,11 +387,61 @@ describe('a full record', () => {
     expect(record.program_reference_codes).toEqual(['075Z']);
   });
 
-  it('keeps a managing program that is missing from the list of elements', () => {
-    expect(detail(rawAward({ managingPec: '171400', progEleCode: '165000' }))).toMatchObject({
-      managing_program_code: '171400',
+  it('keeps a managing program that is missing from the list of elements and names it from the bundled map', () => {
+    expect(detail(rawAward({ managingPec: '191Y00', progEleCode: '165000' }))).toMatchObject({
+      managing_program_code: '191Y00',
+      managing_program_name: 'Racial Equity in STEM Ed',
       program_element_codes: ['165000'],
     });
+    expect(summary(rawAward({ managingPec: '191Y00', progEleCode: '165000' }))).toMatchObject({
+      managing_program_code: '191Y00',
+      managing_program_name: 'Racial Equity in STEM Ed',
+    });
+  });
+
+  it('derives managing_program_name from unambiguous row names first, then falls back to PROGRAM_ELEMENT_NAMES', () => {
+    // Single-element row keeps the row's own name (even with commas or custom label).
+    expect(
+      summary(
+        rawAward({
+          fundProgramName: 'CUSTOM, NAME WITH COMMA',
+          managingPec: '118100',
+          progEleCode: '118100',
+        }),
+      ).managing_program_name,
+    ).toBe('CUSTOM, NAME WITH COMMA');
+
+    // Unambiguous multi-element row uses the matching position.
+    expect(
+      summary(
+        rawAward({
+          fundProgramName: 'CUSTOM ONE, CUSTOM TWO',
+          managingPec: '118100',
+          progEleCode: '165000, 118100',
+        }),
+      ).managing_program_name,
+    ).toBe('CUSTOM TWO');
+
+    // Comma-bearing multi-program row falls back to PROGRAM_ELEMENT_NAMES.
+    expect(
+      summary(
+        rawAward({
+          fundProgramName: 'INFRASTRUCTURE PROGRAM, ALGEBRA,NUMBER THEORY,AND COM',
+          managingPec: '126400',
+          progEleCode: '126000, 126400',
+        }),
+      ).managing_program_name,
+    ).toBe('ALGEBRA,NUMBER THEORY,AND COM');
+
+    // Unknown managing code absent from progEleCode stays unnamed.
+    expect(
+      summary(rawAward({ managingPec: '370Y00', progEleCode: '165000' })).managing_program_name,
+    ).toBeUndefined();
+
+    // Missing managing code leaves both absent.
+    const withoutManaging = summary(rawAward({ managingPec: '' }));
+    expect(withoutManaging.managing_program_code).toBeUndefined();
+    expect(withoutManaging.managing_program_name).toBeUndefined();
   });
 
   it('leaves out a field NSF adds and contact fields', () => {
@@ -912,6 +964,50 @@ describe('investigators', () => {
         pi: ['name not available null'],
       }),
     ).toEqual({ co_pis: [], former_investigators: [], pi: undefined });
+  });
+
+  it('reads pi_id as a string preserving leading zeros, even without pi, and omits blank or placeholder values', () => {
+    expect(summary(rawAward({ piId: '000197912' })).pi_id).toBe('000197912');
+    expect(detail(rawAward({ piId: '000197912' })).pi_id).toBe('000197912');
+    // Historical record with piId but no pdPIName/pi (live shape 9705236).
+    const orphan = summary(rawAward({ coPDPI: [], pdPIName: '', pi: [], piId: '000252612' }));
+    expect(orphan.pi).toBeUndefined();
+    expect(orphan.pi_id).toBe('000252612');
+    // PI transfer keeps the retained piId alongside the current PI (live shape 2203621).
+    const transferred = detail(
+      rawAward({
+        pdPIName: 'Avery Q Lindqvist',
+        pi: ['Avery Q Lindqvist null', 'Noor Vasquez-Hale (Former) null'],
+        piId: '000197912',
+      }),
+    );
+    expect(transferred).toMatchObject({
+      former_investigators: ['Noor Vasquez-Hale'],
+      pi: 'Avery Q Lindqvist',
+      pi_id: '000197912',
+    });
+    for (const absent of [
+      undefined,
+      null,
+      '',
+      '   ',
+      'null',
+      'DATA NOT AVAILABLE',
+      'name not available',
+    ]) {
+      expect(summary(rawAward({ piId: absent })).pi_id).toBeUndefined();
+      expect(detail(rawAward({ piId: absent })).pi_id).toBeUndefined();
+    }
+    expect(summary(rawHistorical()).pi_id).toBeUndefined();
+    expect(AwardSummarySchema.shape.pi_id.description).toBe(
+      "NSF's ID for the lead investigator, who can differ from the person searched for or remain a former PI after a transfer. One ID is one person, though NSF gave some people two.",
+    );
+    expect(AwardDetailSchema.shape.pi_id.description).toBe(
+      AwardSummarySchema.shape.pi_id.description,
+    );
+    expect(AwardDetailSchema.shape.performance_site.unwrap().shape.country.description).toBe(
+      'Country, for performance_country. Absent when it is not known.',
+    );
   });
 });
 
@@ -1541,6 +1637,7 @@ describe('a summary', () => {
     );
     expect(record.program_officer).toBe('Morgan Tellier');
     expect(record.performance_site).toBe('Northfield State University');
+    expect(record.pi_id).toBe('000900001');
     for (const field of ['abstract', 'estimated_total', 'publications'])
       expect(record).not.toHaveProperty(field);
     expect(record.awardee.parent_uei).toBe('ABCDEFGHJKL2');

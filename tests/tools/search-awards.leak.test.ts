@@ -76,7 +76,6 @@ const MARKED: RawAward = {
   perfZipCode: '999990113',
   pi: ['Avery Q Lindqvist zyxPi@example.edu'],
   piEmail: 'zyxPiEmail@example.edu',
-  piId: '000900114',
   poEmail: 'zyxPoEmail@example.gov',
   poPhone: '7035550115',
   projectOutComesReport: '<p>Write to zyxOut<b>comes@exam</b>ple.edu.</p>',
@@ -145,7 +144,7 @@ describe('contact details', () => {
   it('of an award to a university never leave the server', async () => {
     const raw = rawAward(MARKED);
     const markers = markersOf(MARKED);
-    expect(markers).toHaveLength(31);
+    expect(markers).toHaveLength(30);
     const { everything, isError, text } = await everythingFrom(
       { facets: true, query: 'coral' },
       { awards: () => Response.json(awardsBody([raw])) },
@@ -241,6 +240,7 @@ describe('contact details', () => {
       ...MARKED,
       awardeeAddress: '',
       id: '2400009',
+      piId: '000988776',
       transType: 'Standard Grant',
     });
     const { everything, isError } = await everythingFrom(
@@ -248,7 +248,7 @@ describe('contact details', () => {
       { awards: () => Response.json(awardsBody([rawAward(), raw])) },
     );
     expect(isError).toBe(false);
-    expectNone(everything, [...markersOf(raw), 'Vantongeren', '2400009']);
+    expectNone(everything, [...markersOf(raw), 'Vantongeren', '2400009', '000988776']);
   });
 
   it('in a field of the wrong type are not logged', async () => {
@@ -347,6 +347,7 @@ describe('a filter', () => {
     awardee_uei: 'ZYXUEI000001',
     awardee_parent_uei: 'ZYXPARENT001',
     max_obligated: 987_654_321,
+    performance_country: 'Uzbekistan',
     performance_site: 'zyxSite',
     person_first_name: 'zyxFirst',
     person_last_name: 'zyxLast',
@@ -363,6 +364,7 @@ describe('a filter', () => {
     'zyxQuery',
     'zyxSite',
     'Turkmenistan',
+    'Uzbekistan',
     '1987',
     '987654321',
   ];
@@ -421,6 +423,7 @@ describe('a contact detail in a filter', () => {
     'division',
     'expiration_date_from',
     'expiration_date_to',
+    'performance_country',
     'performance_district',
     'performance_site',
     'performance_state',

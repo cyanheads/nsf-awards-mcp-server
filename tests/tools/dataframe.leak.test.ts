@@ -60,7 +60,6 @@ const MARKED: RawAward = {
   pi: ['Avery Q Lindqvist zyxPi&#64;example.edu'],
   piEmail: 'zyxPiEmail@example.edu',
   piHomeAddress: 'zyxUnmappedAddress',
-  piId: '000900114',
   poEmail: 'zyxPoEmail@example.gov',
   poPhone: '7035550115',
   projectOutComesReport: '<p>Write to zyxOut<b>comes@exam</b>ple.edu.</p>',
@@ -129,9 +128,15 @@ describe('contact details', () => {
     const { output, text } = await describeCanvas(canvas_id);
     expectNoMarker(JSON.stringify(output) + text);
     const columns = output.tables.flatMap((table) => table.columns.map(({ name }) => name));
-    expect(columns).toHaveLength(33);
+    expect(columns).toHaveLength(36);
     expect(columns).toEqual(
-      expect.arrayContaining(['program_officer', 'performance_site', 'awardee_parent_uei']),
+      expect.arrayContaining([
+        'pi_id',
+        'program_officer',
+        'performance_site',
+        'performance_country',
+        'awardee_parent_uei',
+      ]),
     );
     expect(columns.filter((name) => /city|address|zip|mail|phone|abstract/.test(name))).toEqual([]);
   });
@@ -150,11 +155,11 @@ describe('contact details', () => {
 });
 
 describe('a fellow', () => {
-  it('has no city and no district in SQL, at home or at a host, and shows only a host performance_site', async () => {
+  it('has no city and no district in SQL, at home or at a host, and shows host state and country only for a host institution', async () => {
     const { awards_table: awards, canvas_id } = await stage();
     const rows = await rowsOf(
       canvas_id,
-      `SELECT id, performance_site AS site, performance_district AS district, performance_state AS state, awardee_country AS country, program_officer AS officer FROM ${awards} WHERE awardee_kind = 'person' ORDER BY id`,
+      `SELECT id, performance_site AS site, performance_district AS district, performance_state AS state, performance_country AS perf_country, awardee_country AS country, program_officer AS officer FROM ${awards} WHERE awardee_kind = 'person' ORDER BY id`,
     );
     expect(rows).toEqual([
       {
@@ -162,6 +167,7 @@ describe('a fellow', () => {
         district: null,
         id: '2400002',
         officer: 'Morgan Tellier',
+        perf_country: null,
         site: null,
         state: null,
       },
@@ -170,18 +176,23 @@ describe('a fellow', () => {
         district: null,
         id: '2400003',
         officer: 'Morgan Tellier',
+        perf_country: 'Sweden',
         site: 'Riverbend Institute',
         state: 'VT',
       },
     ]);
-    const dump = JSON.stringify(await rowsOf(canvas_id, `SELECT * FROM ${awards}`));
-    expect(dump).not.toMatch(/VT00|Sweden|Vantongeren, Marisol/);
+    const allRows = await rowsOf(canvas_id, `SELECT * FROM ${awards} ORDER BY id`);
+    const homeRow = JSON.stringify(allRows.find((row) => row.id === '2400002'));
+    const hostRow = JSON.stringify(allRows.find((row) => row.id === '2400003'));
+    expect(homeRow).not.toMatch(/VT00|Sweden|Vantongeren, Marisol/);
+    expect(hostRow).not.toMatch(/VT00|Vantongeren, Marisol/);
+    expect(hostRow).toContain('Sweden');
   });
 
-  it('is not in the tables of a district at all, by number, name, or money', async () => {
+  it('is not in the tables of a district at all, by number, name, pi_id, or money', async () => {
     nsfSends(nsf, [
-      rawAward({ id: '2400001' }),
-      rawFellow({ id: '2400002', transType: 'Standard Grant' }),
+      rawAward({ id: '2400001', piId: '000900001' }),
+      rawFellow({ id: '2400002', piId: '000988776', transType: 'Standard Grant' }),
     ]);
     const { output } = await analyzeWithSql({ performance_district: 'VT00' });
     const { awards_table: awards, canvas_id, obligations_table: obligations } = datasetOf(output);
@@ -190,7 +201,7 @@ describe('a fellow', () => {
       await rowsOf(canvas_id, `SELECT * FROM ${obligations}`),
     ]);
     expect(dump).toContain('2400001');
-    expect(dump).not.toMatch(/2400002|Vantongeren|138000|person/);
+    expect(dump).not.toMatch(/2400002|Vantongeren|138000|person|000988776/);
   });
 });
 

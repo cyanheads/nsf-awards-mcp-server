@@ -52,7 +52,6 @@ const CONTACT_FIELDS = {
   perfAddress: 'zyxPerfStreet 1',
   perfZipCode: '999990113',
   piEmail: 'zyxPiEmail@example.edu',
-  piId: '000900114',
   poEmail: 'zyxPoEmail@example.gov',
   poPhone: '7035550115',
 };
@@ -162,7 +161,7 @@ describe('contact details', () => {
   it('of an award to a university never leave the server', async () => {
     const raw = row(rawAward);
     const markers = markersOf([CONTACT_FIELDS, CONTACTS_IN_TEXT, UNMAPPED_FIELDS]);
-    expect(markers).toHaveLength(61);
+    expect(markers).toHaveLength(60);
     const { everything, isError, text } = await everythingFrom(() =>
       Response.json(awardsBody([raw])),
     );

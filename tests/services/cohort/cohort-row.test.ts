@@ -30,7 +30,10 @@ describe('an award to an organization', () => {
         ],
       },
       country: 'United States',
+      performanceCountry: 'United States',
       performanceSite: 'Northfield State University',
+      pi: 'Avery Q Lindqvist',
+      piId: '000900001',
       programNames: 'BIOLOGICAL OCEANOGRAPHY',
       programOfficer: 'Morgan Tellier',
       state: 'WA',
@@ -64,7 +67,9 @@ describe('an award to an organization', () => {
       row.division.name,
       row.managingProgram,
       row.money?.obligatedCents,
+      row.performanceCountry,
       row.performanceSite,
+      row.piId,
       row.programOfficer,
       row.state,
       row.country,
@@ -134,17 +139,20 @@ describe('an award to a person', () => {
     expect(row).toMatchObject({
       awardee: { kind: 'person' },
       country: 'United States',
+      performanceCountry: undefined,
       performanceSite: undefined,
+      piId: '000900001',
       programOfficer: 'Morgan Tellier',
       state: 'VT',
     });
     expect(JSON.stringify(row)).not.toMatch(/HOLLOW|VT00|Sweden/i);
   });
 
-  it('keeps the host institution name as performanceSite for a fellow at a host', () => {
+  it('keeps the host institution name, state, and country for a fellow at a host', () => {
     const row = cohortRow(
       rawFellow({
         perfCity: 'CAMBRIDGE',
+        perfCountryCode: 'SW',
         perfDistrictCode: 'MA05',
         perfLocation: 'Riverbend Institute',
         perfStateCode: 'MA',
@@ -152,6 +160,7 @@ describe('an award to a person', () => {
     );
     expect(row).toMatchObject({
       awardee: { kind: 'person' },
+      performanceCountry: 'Sweden',
       performanceDistrict: undefined,
       performanceSite: 'Riverbend Institute',
       performanceState: 'MA',

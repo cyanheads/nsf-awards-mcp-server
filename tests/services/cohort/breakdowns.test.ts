@@ -558,12 +558,59 @@ describe('a label', () => {
     });
 
     it.each([
-      ['a name holds a comma', 'DYNAMICS, CONTROL AND SYSTEM D, BIOLOGICAL OCEANOGRAPHY'],
+      ['a name holds a comma', 'DYNAMICS, CONTROL AND SYSTEM D, UNKNOWN PROGRAM'],
       ['a name is missing', 'OCEAN DRILLING'],
       ['there are no names', ''],
-    ])('is absent when %s, so that the lists differ in length', (_case, fundProgramName) => {
-      const awards = [rawAward({ fundProgramName, progEleCode: '118100, 165000' })];
-      expect(labelsOf(breakDown(awards).byProgram)).toEqual([['165000', undefined]]);
+    ])(
+      'is absent for an unknown code when %s, so that the lists differ in length',
+      (_case, fundProgramName) => {
+        const awards = [
+          rawAward({ fundProgramName, managingPec: '370Y00', progEleCode: '118100, 370Y00' }),
+        ];
+        expect(labelsOf(breakDown(awards).byProgram)).toEqual([['370Y00', undefined]]);
+      },
+    );
+
+    it('falls back to PROGRAM_ELEMENT_NAMES when managingPec is absent from progEleCode or names have commas', () => {
+      const awards = [
+        rawAward({
+          ...worth(300),
+          fundProgramName: 'SOME OTHER PROGRAM',
+          id: '2400001',
+          managingPec: '191Y00',
+          progEleCode: '797000',
+        }),
+        rawAward({
+          ...worth(200),
+          fundProgramName: 'INFRASTRUCTURE PROGRAM, ALGEBRA,NUMBER THEORY,AND COM',
+          id: '2400002',
+          managingPec: '126400',
+          progEleCode: '126000, 126400',
+        }),
+        rawAward({
+          ...worth(100),
+          fundProgramName: 'SOME OTHER PROGRAM',
+          id: '2400003',
+          managingPec: '370Y00',
+          progEleCode: '797000',
+        }),
+      ];
+      expect(labelsOf(breakDown(awards).byProgram)).toEqual([
+        ['191Y00', 'Racial Equity in STEM Ed'],
+        ['126400', 'ALGEBRA,NUMBER THEORY,AND COM'],
+        ['370Y00', undefined],
+      ]);
+    });
+
+    it('prefers an award row name over PROGRAM_ELEMENT_NAMES when both exist', () => {
+      const awards = [
+        rawAward({
+          fundProgramName: 'APPLIED INVENTION',
+          managingPec: '118100',
+          progEleCode: '118100',
+        }),
+      ];
+      expect(labelsOf(breakDown(awards).byProgram)).toEqual([['118100', 'APPLIED INVENTION']]);
     });
 
     it('keeps the comma in the name of an award with one program', () => {

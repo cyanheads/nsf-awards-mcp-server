@@ -5,6 +5,7 @@
  */
 
 import type { CohortRow } from '@/services/nsf/award-mapper.js';
+import { PROGRAM_ELEMENT_NAMES } from '@/services/nsf/program-codes.js';
 import { STATES } from '@/services/nsf/reference-data.js';
 
 /** Awards that share a key. An empty key holds the ones for which NSF gives none. */
@@ -153,7 +154,9 @@ export function summarize(rows: Iterable<CohortRow>, scope: BreakdownScope): Bre
     byObligationYear: byYear(committed),
     byProgram: groupBy(awards, ({ managingProgram }) => ({
       key: managingProgram,
-      label: managingProgram && programNames.get(managingProgram),
+      label:
+        managingProgram &&
+        (programNames.get(managingProgram) ?? PROGRAM_ELEMENT_NAMES.get(managingProgram)),
     })),
     byState: groupBy(awards, ({ state }) => ({ key: state, label: state && STATES.get(state) })),
     cents: totalOf(awards).cents,

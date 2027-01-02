@@ -623,7 +623,11 @@ describe('a notice', () => {
     [{ query: 'coral', title_only: true }, 'Drop title_only to search abstracts too.'],
     [
       { programs: ['999999'] },
-      'NSF matches nothing for a program code it does not know; try the program by name.',
+      'NSF matches nothing for a program code it does not know or that only manages awards; try the program by name.',
+    ],
+    [
+      { programs: ['191Y00'] },
+      'NSF matches nothing for a program code it does not know or that only manages awards; try the program by name.',
     ],
     [
       { awardee_name: 'MIT' },
@@ -642,12 +646,31 @@ describe('a notice', () => {
       'NSF often records a program officer with a middle initial or a short first name; try the last name alone.',
     ],
     [{ division: '03040000' }, 'Check the code with nsf_list_reference topic organizations.'],
+    [
+      { aln: '47.080' },
+      'Inactive. NSF files its old awards under current listings, so aln finds none; USAspending keeps this number.',
+    ],
+    [
+      { aln: '47.081' },
+      'Inactive. NSF files its old awards under current listings, so aln finds none; USAspending keeps this number.',
+    ],
+    [
+      { aln: '47.082' },
+      'Inactive. NSF files its old awards under current listings, so aln finds none; USAspending keeps this number. For Recovery Act awards, send 6890 in programs.',
+    ],
   ])('for no match says what to try: %j', async (input, hint) => {
     nsfHasNoList();
     nsfSends(nsf, []);
-    const notice = await noticeOf(input);
-    expect(notice).toContain('No awards match.');
-    expect(notice).toContain(hint);
+    const { output, text } = await analyze(input);
+    expect(output.notice).toContain('No awards match.');
+    expect(output.notice).toContain(hint);
+    expect(unescapeMarkdown(text)).toContain(hint);
+  });
+
+  it('gives no retired-ALN hint for an active ALN on no match', async () => {
+    nsfHasNoList();
+    nsfSends(nsf, []);
+    expect(await noticeOf({ aln: '47.049' })).toBe('No awards match.');
   });
 
   it('gives no program_officer hint for a single-word name on no match', async () => {
@@ -655,6 +678,65 @@ describe('a notice', () => {
     nsfSends(nsf, []);
     const notice = await noticeOf({ program_officer: 'Kennan' });
     expect(notice).toBe('No awards match.');
+  });
+
+  it('names by_program fallback labels and bundles acronyms with 0 lookups on analyze', async () => {
+    const paced = nsfSends(nsf, [
+      rawAward({
+        ...worth(300),
+        fundProgramName: 'OTHER PROGRAM',
+        id: '2400001',
+        managingPec: '191Y00',
+        progEleCode: '797000',
+      }),
+      rawAward({
+        ...worth(200),
+        fundProgramName: 'INFRASTRUCTURE PROGRAM, ALGEBRA,NUMBER THEORY,AND COM',
+        id: '2400002',
+        managingPec: '126400',
+        progEleCode: '126000, 126400',
+      }),
+      rawAward({
+        ...worth(100),
+        fundProgramName: 'OTHER PROGRAM',
+        id: '2400003',
+        managingPec: '370Y00',
+        progEleCode: '797000',
+      }),
+    ]);
+    const { output, text } = await analyze({ programs: ['CREST'] });
+    expect(output.applied_filters.programs).toEqual([
+      { code: '913100', kind: 'program', name: 'Centers for Rsch Excell in S&T' },
+    ]);
+    expect(output.by_program).toEqual({
+      group_count: 3,
+      rows: [
+        { award_count: 1, key: '191Y00', label: 'Racial Equity in STEM Ed', obligated: 300 },
+        { award_count: 1, key: '126400', label: 'ALGEBRA,NUMBER THEORY,AND COM', obligated: 200 },
+        { award_count: 1, key: '370Y00', obligated: 100 },
+      ],
+    });
+    const plain = unescapeMarkdown(text);
+    expect(plain).toContain('| 191Y00 | Racial Equity in STEM Ed | $300 | 1 |');
+    expect(plain).toContain('| 126400 | ALGEBRA,NUMBER THEORY,AND COM | $200 | 1 |');
+    expect(plain).toContain('| 370Y00 |  | $100 | 1 |');
+    // Zero program lookup requests; only count + page.
+    expect(nsf.requests.every(({ url }) => url.includes('/v1/awards.json'))).toBe(true);
+
+    // RCN and NEON emit their notices on both surfaces, while lookup-resolved 0-match emits hint.
+    const rcn = await analyze({ programs: ['RCN'] });
+    expect(rcn.output.notice).toContain('1664 covers Research Coordination Networks in biology');
+    expect(unescapeMarkdown(rcn.text)).toContain(
+      '1664 covers Research Coordination Networks in biology',
+    );
+
+    paced.awards = [];
+    nsfFindsPrograms(nsf, 'BII', [['179Y00', 'BII-Bio Integration Institutes']]);
+    const emptyBii = await analyze({ programs: ['BII'] });
+    expect(emptyBii.output.notice).toBe(
+      "No awards match. programs resolved to 179Y00, which NSF's program filter may match nothing under; search the program name in query with title_only: true and copy the codes from matching awards.",
+    );
+    expect(unescapeMarkdown(emptyBii.text)).toContain(emptyBii.output.notice ?? '');
   });
 
   it('wires institution normalization and performance_site alternate-name notice on both surfaces', async () => {
@@ -677,15 +759,26 @@ describe('a notice', () => {
     expect(unescapeMarkdown(text)).toContain(output.notice ?? '');
   });
 
-  it('about names says that a total by name is not yet one person', async () => {
+  it('about names says that a total by name is not yet one person, mentions pi_id without SQL words', async () => {
     const notice =
-      'Matches are by name and can mix different people, so this is not yet the total of one person; narrow it by awardee or division.';
+      'Matches are by name and can mix different people, so this is not yet the total of one person; narrow it by awardee or division, or compare lead investigators by pi_id.';
     const paced = nsfSends(nsf, rawAwards(2));
-    expect(await noticeOf({ person_last_name: 'Li' })).toContain(notice);
+    const got = await noticeOf({ person_last_name: 'Li' });
+    expect(got).toContain(notice);
+    expect(got).not.toMatch(/dataframe/i);
     paced.awards = [];
     expect(await noticeOf({ person_last_name: 'Li' })).not.toContain(notice);
     paced.awards = rawAwards(2);
     expect(await noticeOf({ aln: '47.050' })).not.toContain('Matches are by name');
+  });
+
+  it('sends performance_country on analysis requests and echoes it on both surfaces', async () => {
+    nsfSends(nsf, rawAwards(2));
+    const { output, text } = await analyze({ performance_country: 'de' });
+    expect(output.applied_filters.performance_country).toBe('Germany');
+    expect(queriesTo(nsf, AWARDS)[0]).toMatchObject({ perfCountryCode: 'GM,GE,BZ' });
+    expect(unescapeMarkdown(text)).toContain('performance_country Germany');
+    expect(output.largest_awards?.rows[0]).not.toHaveProperty('pi_id');
   });
 
   it('about a district comes with it, whatever was found', async () => {
@@ -1851,6 +1944,29 @@ describe('another way to write the same text', () => {
     expect(output.applied_filters.person_last_name).toBe('Muñoz');
     const notice =
       'program_officer was searched only as typed, because NSF takes one spelling here. It records most names without accents, so repeat the call without them.';
+    expect(output.notice).toContain(notice);
+    expect(unescapeMarkdown(text)).toContain(notice);
+  });
+
+  it('sends apostrophe investigator names in both spellings and emits program_officer apostrophe notice on analyze', async () => {
+    nsfSends(nsf, rawAwards(3));
+    const { output, text } = await analyze({
+      person_last_name: 'O’Brien',
+      program_officer: "O'Hara",
+    });
+    const sent = queriesTo(nsf, AWARDS);
+    expect(sent.length).toBeGreaterThan(1);
+    for (const query of sent)
+      expect(query).toMatchObject({
+        'pi.pi_last_name': '"O\'Brien OBrien"',
+        poName: '"O\'Hara"',
+      });
+    expect(output.applied_filters).toMatchObject({
+      person_last_name: "O'Brien",
+      program_officer: "O'Hara",
+    });
+    const notice =
+      'program_officer was searched only as typed, because NSF takes one spelling here. It records some names without apostrophes, so repeat the call without them.';
     expect(output.notice).toContain(notice);
     expect(unescapeMarkdown(text)).toContain(notice);
   });

@@ -71,7 +71,6 @@ const MARKED: RawAward = {
   perfZipCode: '999990113',
   pi: ['Avery Q Lindqvist zyxPi@example.edu'],
   piEmail: 'zyxPiEmail@example.edu',
-  piId: '000900114',
   poEmail: 'zyxPoEmail@example.gov',
   poPhone: '7035550115',
   projectOutComesReport: '<p>Write to zyxOut<b>comes@exam</b>ple.edu.</p>',
@@ -121,7 +120,7 @@ describe('contact details', () => {
   it('of an award to a university never leave the server', async () => {
     nsfSends(nsf, [rawAward(MARKED)]);
     const markers = markersOf(MARKED);
-    expect(markers).toHaveLength(24);
+    expect(markers).toHaveLength(23);
     const { everything, isError, text } = await everythingFrom({ aln: '47.050' });
     expect(isError).toBe(false);
     // The award was read and counted.
@@ -140,6 +139,7 @@ describe('contact details', () => {
       perfDistrict: '00',
       perfDistrictCode: 'VT00',
       perfLocation: 'zyxSurname, Marisol',
+      piId: '000988776',
       piLastName: 'zyxSurname',
     });
     nsfSends(nsf, [raw]);
@@ -150,7 +150,7 @@ describe('contact details', () => {
     expect(unescapeMarkdown(text)).toContain(
       '| Coral reefs, [email withheld], [phone withheld] |  |',
     );
-    expectNone(everything, [...markersOf(raw), 'VT00', 'Marisol']);
+    expectNone(everything, [...markersOf(raw), 'VT00', 'Marisol', '000988776']);
   });
 
   it('of a person dropped from a district leave no trace of the person', async () => {
@@ -158,6 +158,7 @@ describe('contact details', () => {
       ...MARKED,
       awardeeAddress: '',
       id: '2400009',
+      piId: '000988776',
       transType: 'Standard Grant',
     });
     nsfSends(nsf, [rawAward(), raw]);
@@ -167,6 +168,7 @@ describe('contact details', () => {
       ...markersOf(raw),
       'Vantongeren',
       '2400009',
+      '000988776',
       '"individuals"',
       'Vermont',
     ]);
@@ -176,14 +178,27 @@ describe('contact details', () => {
     ['money of the year', {}],
     ['money without a year', { fundsObligated: [], fundsObligatedAmt: '777123' }],
   ])('of a person with %s leave no trace in one year of a district', async (_case, money) => {
-    const raw = rawFellow({ ...MARKED, id: '2400009', transType: 'Standard Grant', ...money });
+    const raw = rawFellow({
+      ...MARKED,
+      id: '2400009',
+      piId: '000988776',
+      transType: 'Standard Grant',
+      ...money,
+    });
     nsfSends(nsf, [rawAward(), raw], { isDated: true });
     const input = { fiscal_year: 2024, performance_district: 'VT00' };
     const { everything, isError } = await everythingFrom(input);
     expect(isError).toBe(false);
     expect(everything).toContain('"awards_read":1,');
     expect(everything).toContain('"unsplit_awards":{"award_count":0,"obligated":0}');
-    expectNone(everything, [...markersOf(raw), 'Vantongeren', '2400009', '777123', 'Vermont']);
+    expectNone(everything, [
+      ...markersOf(raw),
+      'Vantongeren',
+      '2400009',
+      '000988776',
+      '777123',
+      'Vermont',
+    ]);
   });
 
   it('in a field of the wrong type are not logged', async () => {
@@ -427,14 +442,15 @@ describe('a performance_site and an awardee_country', () => {
     nsfSends(nsf, rawAwards(3));
     const { isError, logs } = await everythingFrom({
       awardee_country: 'Turkmenistan',
+      performance_country: 'Uzbekistan',
       performance_site: 'zyxSite',
       top: 1_000,
     });
     expect(isError).toBe(false);
     expect(logs).toContain('nsf_analyze_funding');
-    expectNone(logs, ['zyxSite', 'Turkmenistan']);
+    expectNone(logs, ['zyxSite', 'Turkmenistan', 'Uzbekistan']);
 
-    for (const input of ['awardee_country', 'performance_site']) {
+    for (const input of ['awardee_country', 'performance_country', 'performance_site']) {
       const refused = await everythingFrom({ [input]: 'zyxSite@example.edu' });
       expect(refused.isError).toBe(true);
       expectNone(refused.everything, ['zyxSite']);

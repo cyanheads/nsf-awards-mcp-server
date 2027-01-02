@@ -10,7 +10,12 @@ import type { AwardDetail } from '@/services/nsf/award-mapper.js';
 import { plainLetters } from '@/services/nsf/fold-name.js';
 import { getNsfServices } from '@/services/nsf/nsf-services.js';
 import { rewriteQuery } from '@/services/nsf/query-grammar.js';
-import { ASSISTANCE_LISTINGS, AWARD_TYPES, type AwardType } from '@/services/nsf/reference-data.js';
+import {
+  ASSISTANCE_LISTINGS,
+  AWARD_TYPES,
+  type AwardType,
+  retiredAlnNote,
+} from '@/services/nsf/reference-data.js';
 import { renderTable } from '../render-table.js';
 
 const EntrySchema = z
@@ -22,7 +27,9 @@ const EntrySchema = z
     details: z
       .string()
       .optional()
-      .describe('What to know about it. For an organization, the filter that takes its code.'),
+      .describe(
+        'What to know about it. For an organization, the filter that takes its code, followed by any former names that resolve to it.',
+      ),
     directorate: z.string().optional().describe('Abbreviation of the directorate of a division.'),
     created_2026: z
       .literal(true)
@@ -103,6 +110,8 @@ const QUERY_EXAMPLES: ReadonlyArray<{ meaning?: string; query: string }> = [
 
 /** Fields of an award record. */
 const AWARD_FIELDS = {
+  pi_id:
+    "NSF's nine-digit ID for the lead investigator, kept as a string with leading zeros. It identifies the lead PI, who can differ from a co-PI searched for or remain a former PI after a transfer. One ID is one person, though NSF gave some investigators two. Absent on pre-1976 awards and some contracts and fellowships; NSF does not filter by it.",
   obligated_amount:
     'Dollars NSF has committed so far, not dollars spent. The yearly sum accounts for money NSF took back. It also applies when it exceeds the reported total by no more than rounding allows. A larger excess or missing lines leave the reported total without a yearly split. Absent when no figure can be read.',
   reported_obligated:
@@ -144,14 +153,14 @@ const ANALYSIS_FIELDS = {
 
 const WITHHELD = {
   'awardee.kind':
-    'organization, or person when someone holds the award in their own name, as fellows do. The city of a person is withheld, and performance_site gives only a host institution (name only in search rows and SQL; with state and country in full records).',
+    'organization, or person when someone holds the award in their own name, as fellows do. The city of a person is withheld, and performance_site gives only a host institution (name only in search rows; with state and country in full records and SQL).',
   '[email withheld]':
     "Stands in text where an email address was, as [phone withheld] does for a phone number. NSF's contact and street-address fields are never returned.",
 };
 
 const COVERAGE = {
   'Funded awards only':
-    'NSF does not publish declined proposals, reviewers, or reviews, so a success rate cannot be worked out.',
+    'NSF does not publish declined proposals, reviewers, or reviews, so a success rate cannot be worked out from awards. NSF publishes its own funding rates at https://www.nsf.gov/about/nsf-by-the-numbers.',
   'Money committed, not spent':
     'USAspending has what was paid. It files a grant under its award number, as in ASST_NON_1420634_049.',
   'Collaborative awards':
@@ -178,10 +187,10 @@ const TOPICS = [
 /** Topics that need no request. */
 const FIXED_TOPICS: Record<Exclude<(typeof TOPICS)[number], 'organizations'>, Entry[]> = {
   award_types: AWARD_TYPES.map((value) => ({ value, details: AWARD_TYPE_NOTES[value] })),
-  assistance_listings: ASSISTANCE_LISTINGS.map(({ aln, isRetired, title }) => ({
+  assistance_listings: ASSISTANCE_LISTINGS.map(({ aln, title }) => ({
     value: aln,
     name: title,
-    details: isRetired && 'Inactive, but still on older awards.',
+    details: retiredAlnNote(aln),
   })),
   query_syntax: QUERY_EXAMPLES.map(({ meaning, query }) => ({
     value: query,
@@ -210,13 +219,17 @@ const BUNDLED_LIST =
 async function listOrganizations(ctx: Context): Promise<{ entries: Entry[]; notice?: string }> {
   const { client, organizations } = getNsfServices();
   const list = await organizations.load(client.startCall(ctx));
-  const entries = list.entries().map(({ code, directorate, isFrom2026, label, level }) => ({
-    value: code,
-    name: label,
-    details: level,
-    directorate,
-    created_2026: isFrom2026 || undefined,
-  }));
+  const entries = list
+    .entries()
+    .map(({ code, directorate, formerNames, isFrom2026, label, level }) => ({
+      value: code,
+      name: label,
+      details: formerNames
+        ? `${level}; formerly ${formerNames.map(({ abbreviation, name }) => `${abbreviation} (${name})`).join(', ')}`
+        : level,
+      directorate,
+      created_2026: isFrom2026 || undefined,
+    }));
   return list.isBundled ? { entries, notice: BUNDLED_LIST } : { entries };
 }
 
@@ -265,7 +278,7 @@ const COLUMNS: ReadonlyArray<{ title: string; toCell: (entry: Entry) => string }
 export const listReferenceTool = tool('nsf_list_reference', {
   title: 'Look up NSF codes and terms',
   description:
-    "Explain the codes, fields, and limits behind these tools. organizations lists NSF directorates and divisions with their codes and marks those created in the 2026 reorganization. award_types and assistance_listings list valid filter values. query_syntax shows what query accepts, with examples. fields says what each money, date, and status field means. coverage says what NSF's database holds and leaves out.",
+    "Explain the codes, fields, and limits behind these tools. organizations lists NSF directorates and divisions with their codes, notes former names, and marks those created in the 2026 reorganization. award_types and assistance_listings list valid filter values. query_syntax shows what query accepts, with examples. fields says what each money, date, and status field means. coverage says what NSF's database holds and leaves out.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     topic: z.enum(TOPICS).describe('What to explain.'),

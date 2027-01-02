@@ -776,7 +776,8 @@ describe('no match', () => {
   const OLD = 'Awards before about 1990 rarely have an abstract to search.';
   const AWARDEE =
     'awardee_name must be part of the name NSF records, such as Massachusetts Institute of Technology for MIT. Try the campus or city word alone (Boulder, Urbana-Champaign, Stony Brook); some universities are recorded as their foundation.';
-  const CODE = 'NSF matches nothing for a program code it does not know; try the program by name.';
+  const CODE =
+    'NSF matches nothing for a program code it does not know or that only manages awards; try the program by name.';
   const ORGANIZATION = 'Check the code with nsf_list_reference topic organizations.';
   const WORDS =
     'Each word matches only as written, so end it with * for its other forms: microb* finds microbe, microbes, and microbial.';
@@ -808,6 +809,14 @@ describe('no match', () => {
     [{ query: 'ZZZ 1420634' }, `Try OR between terms or fewer words. ${WORDS}`],
     [{ awardee_country: 'Germany', awardee_states: ['WA'], start_date_from: LATER }, STATES],
     [
+      { performance_country: 'Germany', performance_state: 'WA' },
+      'performance_state holds US states and territories only, and an award must match performance_country too; send one of them.',
+    ],
+    [
+      { performance_country: 'Germany', performance_district: 'VT00' },
+      `performance_district holds US congressional districts only, and an award must match performance_country too; send one of them. ${NO_FELLOWS}`,
+    ],
+    [
       { awardee_states: ['Micronesia'], start_date_from: LATER },
       'NSF files awardees in Micronesia by country, so send Micronesia as awardee_country instead of FM as a state.',
     ],
@@ -815,6 +824,7 @@ describe('no match', () => {
     [{ person_first_name: 'Chris', person_last_name: 'Li' }, FIRST_NAME],
     [{ person_first_name: 'C', person_last_name: 'De La Cruz' }, LAST_NAME],
     [{ programs: ['999999'] }, CODE],
+    [{ programs: ['191Y00'] }, CODE],
     [{ programs: ['CAREER', '9999'] }, CODE],
     [{ awardee_name: 'MIT' }, AWARDEE],
     [{ performance_site: 'UC Berkeley' }, SITE],
@@ -824,6 +834,18 @@ describe('no match', () => {
       `A state with one district has 00, as in VT00, and an award keeps the district it was filed under. ${NO_FELLOWS}`,
     ],
     [{ division: '03210000' }, ORGANIZATION],
+    [
+      { aln: '47.080' },
+      'Inactive. NSF files its old awards under current listings, so aln finds none; USAspending keeps this number.',
+    ],
+    [
+      { aln: '47.081' },
+      'Inactive. NSF files its old awards under current listings, so aln finds none; USAspending keeps this number.',
+    ],
+    [
+      { aln: '47.082' },
+      'Inactive. NSF files its old awards under current listings, so aln finds none; USAspending keeps this number. For Recovery Act awards, send 6890 in programs.',
+    ],
     [{ award_date_to: '1989-12-31', query: 'coral*' }, OLD],
     [{ award_date_from: '1985-01-01', query: 'coral*' }, OLD],
     [{ query: 'coral*', start_date_from: '1985-01-01' }, OLD],
@@ -844,11 +866,14 @@ describe('no match', () => {
     [{ query: 'c?ral*' }],
     [{ awardee_country: 'Gabon', start_date_from: LATER }],
     [{ awardee_country: 'us', awardee_states: ['WY'], start_date_from: LATER }],
+    [{ performance_country: 'us', performance_state: 'WY' }],
+    [{ performance_country: 'Germany' }],
     [{ query: '"coral reef"' }],
     [{ query: '"corals: a survey"' }],
     [{ query: '24000011' }],
     [{ person_last_name: 'Li' }],
     [{ person_first_name: 'C.', person_last_name: 'Li' }],
+    [{ aln: '47.049' }],
     [{ programs: ['CAREER'] }],
     [{ award_date_from: '1980-01-01', award_date_to: '1985-01-01' }],
     [{ award_date_from: '1990-01-01', query: 'coral*' }],
@@ -861,6 +886,41 @@ describe('no match', () => {
     const { output } = await search({ performance_district: 'VT00' });
     expect(output.notice).toContain('No awards match.');
     expect(output.notice).toContain(NO_FELLOWS);
+  });
+
+  it('names lookup-resolved codes on 0 matches without echoing caller text or extra requests', async () => {
+    nsfFindsPrograms(nsf, 'BII', [['179Y00', 'BII-Bio Integration Institutes']]);
+    const bii = await search({ programs: ['BII'] });
+    expect(bii.output).toMatchObject({ awards: [], total: 0 });
+    expect(bii.output.notice).toBe(
+      "No awards match. programs resolved to 179Y00, which NSF's program filter may match nothing under; search the program name in query with title_only: true and copy the codes from matching awards.",
+    );
+    expect(bii.output.notice).not.toContain('BII');
+    expect(unescapeMarkdown(bii.text)).toContain(bii.output.notice ?? '');
+    expect(queriesTo(nsf, AWARDS)).toHaveLength(1);
+
+    nsfFindsPrograms(nsf, 'CNS', [
+      ['Y58500', 'JUSTICE-CNS'],
+      ['171400', 'Special Projects - CNS'],
+      ['083Y00', 'CNS-Comp & Netwrk Systems Core'],
+    ]);
+    const cns = await search({ programs: ['CNS'] });
+    expect(cns.output.notice).toBe(
+      "No awards match. programs resolved to 083Y00, which NSF's program filter may match nothing under; search the program name in query with title_only: true and copy the codes from matching awards.",
+    );
+    expect(cns.output.notice).not.toContain('CNS');
+
+    // Mixed lookup-resolved + raw code emits both hints cleanly without echoing caller text.
+    const mixedUnknown = await search({ programs: ['BII', '999999'] });
+    expect(mixedUnknown.output.notice).toBe(
+      `No awards match. ${CODE} programs resolved to 179Y00, which NSF's program filter may match nothing under; search the program name in query with title_only: true and copy the codes from matching awards.`,
+    );
+    const mixedManaging = await search({ programs: ['BII', '191Y00'] });
+    expect(mixedManaging.output.notice).toBe(mixedUnknown.output.notice);
+    expect(mixedManaging.output.applied_filters.programs).toEqual([
+      { code: '179Y00', kind: 'program', name: 'BII-Bio Integration Institutes' },
+      { code: '191Y00', kind: 'program', name: 'Racial Equity in STEM Ed' },
+    ]);
   });
 
   it('for several reasons gives each hint once', async () => {
@@ -890,12 +950,27 @@ describe('a notice', () => {
     nsfHasNoList();
   });
 
-  it('about names comes with a person filter', async () => {
+  it('about names comes with a person filter and points to pi_id without a count', async () => {
     nsfHolds(nsf, 3);
     const { output, text } = await search({ person_last_name: 'Lindqvist' });
-    const notice = 'Matches are by name and can mix different people; compare awardee and field.';
+    const notice =
+      'Matches are by name and can mix different people; compare pi_id (for the lead investigator), awardee, and field.';
     expect(output.notice).toBe(notice);
-    expect(text).toContain(notice);
+    expect(output.awards[0]?.pi_id).toBe('000900001');
+    expect(unescapeMarkdown(text)).toContain(notice);
+    expect(text).toContain('**PI ID:** 000900001');
+  });
+
+  it('does not add a pre-1976 notice for performance_country and sends both routes with facets', async () => {
+    nsfHolds(nsf, 2);
+    nsfCounts(2);
+    const { output, text } = await search({ facets: true, performance_country: 'de' });
+    const codes = 'GM,GE,BZ';
+    expect(queriesTo(nsf, AWARDS)).toEqual([{ offset: '0', perfCountryCode: codes, rpp: '25' }]);
+    expect(queriesTo(nsf, REFINE)).toEqual([{ 'perf_inst.perf_ctry_code': codes }]);
+    expect(output.applied_filters.performance_country).toBe('Germany');
+    expect(output.notice).toBeUndefined();
+    expect(unescapeMarkdown(text)).toContain('performance_country Germany;');
   });
 
   it('about a short form comes with awardees that it matched', async () => {
@@ -1043,9 +1118,51 @@ describe('another way to write the same text', () => {
       query: asked.Keyword,
     });
     expect(output.notice).toBe(
-      'Matches are by name and can mix different people; compare awardee and field.',
+      'Matches are by name and can mix different people; compare pi_id (for the lead investigator), awardee, and field.',
     );
     expect(unescapeMarkdown(text)).toContain(`query ${asked.Keyword}; person_last_name Muñoz;`);
+  });
+
+  it('sends apostrophe investigator names in both spellings on search and refine with no one-spelling notice', async () => {
+    nsfHolds(nsf, 3);
+    const { output, text } = await search({
+      facets: true,
+      person_first_name: 'James',
+      person_last_name: 'O’Brien',
+    });
+    const asked = {
+      IncludeCoPI: 'true',
+      'pi.pi_frst_name': '"James"',
+      'pi.pi_last_name': '"O\'Brien OBrien"',
+    };
+    expect(queriesTo(nsf, AWARDS)).toEqual([{ ...asked, offset: '0', rpp: '25' }]);
+    expect(queriesTo(nsf, REFINE)).toEqual([asked]);
+    expect(output.applied_filters).toMatchObject({
+      person_first_name: 'James',
+      person_last_name: "O'Brien",
+    });
+    expect(output.notice).toBe(
+      'Matches are by name and can mix different people; compare pi_id (for the lead investigator), awardee, and field.',
+    );
+    expect(unescapeMarkdown(text)).toContain("person_last_name O'Brien;");
+  });
+
+  it('maps newly added official awardees on both search and refine routes', async () => {
+    nsfHolds(nsf, 3);
+    const { output, text } = await search({
+      awardee_name: 'Virginia Tech',
+      facets: true,
+    });
+    const sent = '"Virginia Polytechnic Institute and State University"';
+    expect(queriesTo(nsf, AWARDS)).toEqual([{ awardeeName: sent, offset: '0', rpp: '25' }]);
+    expect(queriesTo(nsf, REFINE)).toEqual([{ organization: sent }]);
+    expect(output.applied_filters.awardee_name).toBe(
+      'Virginia Polytechnic Institute and State University',
+    );
+    const notice =
+      'NSF records some names with & and others with and; repeat the call with the other form for the rest.';
+    expect(output.notice).toBe(notice);
+    expect(unescapeMarkdown(text)).toContain(notice);
   });
 
   it('that NSF was not asked for is named on both surfaces', async () => {
@@ -1133,6 +1250,75 @@ describe('programs', () => {
     ])
       expect(unescapeMarkdown(text)).toContain(shown);
   });
+
+  it('resolves newly bundled acronyms with 0 lookups and emits RCN/NEON notices only for names', async () => {
+    nsfHolds(nsf, 2);
+    const crii = await search({ programs: ['CRII', 'CREST'] });
+    expect(crii.output.applied_filters.programs).toEqual([
+      { code: '8228', kind: 'initiative', name: 'CISE Resrch Initiatn Initiatve' },
+      { code: '913100', kind: 'program', name: 'Centers for Rsch Excell in S&T' },
+    ]);
+    expect(nsf.requests).toHaveLength(1);
+
+    const rcn = await search({ programs: ['RCN'] });
+    expect(rcn.output.applied_filters.programs).toEqual([
+      { code: '1664', kind: 'initiative', name: 'RESEARCH COORD NETWK IN BIO SC' },
+    ]);
+    expect(rcn.output.notice).toBe(
+      '1664 covers Research Coordination Networks in biology (251 of 480 awards with RCN in the title); search RCN in query with title_only: true for the rest.',
+    );
+    expect(unescapeMarkdown(rcn.text)).toContain(rcn.output.notice ?? '');
+
+    const rawRcn = await search({ programs: ['1664'] });
+    expect(rawRcn.output.applied_filters.programs).toEqual([
+      { code: '1664', kind: 'initiative', name: 'RESEARCH COORD NETWK IN BIO SC' },
+    ]);
+    expect(rawRcn.output.notice).toBeUndefined();
+    expect(unescapeMarkdown(rawRcn.text)).toContain(
+      '1664 RESEARCH COORD NETWK IN BIO SC (initiative)',
+    );
+
+    const neon = await search({ programs: ['NEON'] });
+    expect(neon.output.notice).toBe(
+      "795900 covers research that uses NEON, not the observatory's own facility awards such as 2217817; search NEON in query with title_only: true for the rest.",
+    );
+    expect(unescapeMarkdown(neon.text)).toContain(neon.output.notice ?? '');
+
+    const rawNeon = await search({ programs: ['795900'] });
+    expect(rawNeon.output.applied_filters.programs).toEqual([
+      { code: '795900', kind: 'program', name: 'MacroSysBIO & NEON-Enabled Sci' },
+    ]);
+    expect(rawNeon.output.notice).toBeUndefined();
+  });
+
+  it('names managing_program_name from PROGRAM_ELEMENT_NAMES on both surfaces when managingPec is absent from progEleCode', async () => {
+    nsfHolds(nsf, 2, {
+      rowAt: (index) =>
+        index === 0
+          ? rawAward({
+              fundProgramName: 'SOME OTHER PROGRAM',
+              id: '2400001',
+              managingPec: '191Y00',
+              progEleCode: '797000',
+            })
+          : rawAward({
+              fundProgramName: 'SOME OTHER PROGRAM',
+              id: '2400002',
+              managingPec: '370Y00',
+              progEleCode: '797000',
+            }),
+    });
+    const { output, text } = await search();
+    expect(output.awards[0]).toMatchObject({
+      managing_program_code: '191Y00',
+      managing_program_name: 'Racial Equity in STEM Ed',
+    });
+    expect(output.awards[1]).toMatchObject({ managing_program_code: '370Y00' });
+    expect(output.awards[1]).not.toHaveProperty('managing_program_name');
+    expect(text).toContain('**Managing program:** 191Y00 Racial Equity in STEM Ed');
+    expect(text).toContain('**Managing program:** 370Y00 · **Programs:**');
+    expect(nsf.requests).toHaveLength(1);
+  });
 });
 
 describe('limit', () => {
@@ -1210,9 +1396,11 @@ describe('an award', () => {
         has_project_outcomes: true,
         id: '2400001',
         managing_program_code: '165000',
+        managing_program_name: 'BIOLOGICAL OCEANOGRAPHY',
         obligated_amount: 500_000,
         performance_site: 'Northfield State University',
         pi: 'Avery Q Lindqvist',
+        pi_id: '000900001',
         program_names: 'BIOLOGICAL OCEANOGRAPHY',
         program_officer: 'Morgan Tellier',
         publication_count: 2,
@@ -1334,6 +1522,7 @@ describe('content[]', () => {
       max_obligated: 900_000,
       min_obligated: 1_000,
       awardee_country: 'us',
+      performance_country: 'us',
       performance_site: 'Northfield State',
       performance_state: 'WA',
       person_first_name: 'Avery',
@@ -1349,7 +1538,7 @@ describe('content[]', () => {
     const plain = unescapeMarkdown(text);
     const leaves = leavesOf(output);
     // Every filter but the district, which would leave the fellow out, every facet, and a next page.
-    expect(Object.keys(output.applied_filters)).toHaveLength(28);
+    expect(Object.keys(output.applied_filters)).toHaveLength(29);
     expect(Object.values(output.facets ?? {}).every((list) => list.length === 1)).toBe(true);
     expect(output.next_offset).toBe(2);
     for (const { path, value } of leaves) {
@@ -1537,6 +1726,7 @@ describe('an error', () => {
 
   it.each([
     ['perfStateCode', 'performance_state', { performance_state: 'WA' }],
+    ['perfCountryCode', 'performance_country', { performance_country: 'United Kingdom' }],
     ['BooleanElement', 'programs', { programs: ['127100'] }],
     ['sortKey', 'sort', { sort: 'award_number' }],
     ['ActiveAwards', 'status', { status: 'active' }],

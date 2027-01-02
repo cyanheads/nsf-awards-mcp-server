@@ -202,11 +202,70 @@ describe('organizations', () => {
     const { output } = await list('organizations');
     const { client, organizations } = getNsfServices();
     const known = await organizations.load(client.startCall(createMockContext()));
-    for (const { details, value } of output.entries)
-      expect(known.resolve(details as 'directorate' | 'division', value), value).toMatchObject({
+    for (const { details, value } of output.entries) {
+      const level = details?.split(';', 1)[0];
+      expect(level, value).toMatch(/^(?:directorate|division)$/);
+      expect(known.resolve(level as 'directorate' | 'division', value), value).toMatchObject({
         code: value,
         ok: true,
       });
+    }
+  });
+
+  it('show former names in details on successor entries and match them via contains on both surfaces', async () => {
+    nsf.answerAll(ORGANIZATIONS, () => new Response('', { status: 404 }));
+    const { entry, text } = await list('organizations');
+    expect(entry('11000000')?.details).toBe(
+      'directorate; formerly EHR (Education and Human Resources)',
+    );
+    expect(entry('05090000')?.details).toBe(
+      'division; formerly ACI (Advanced Cyberinfrastructure), OCI (Office of Cyberinfrastructure)',
+    );
+    expect(entry('07020000')?.details).toBe(
+      'division; formerly BES (Bioengineering and Environmental Systems), CTS (Chemical and Transport Systems)',
+    );
+    expect(entry('11090000')?.details).toBe(
+      'division; formerly ESIE (Elementary, Secondary, and Informal Education)',
+    );
+    expect(text).toContain('directorate; formerly EHR (Education and Human Resources)');
+    expect(text).toContain(
+      'division; formerly ACI (Advanced Cyberinfrastructure), OCI (Office of Cyberinfrastructure)',
+    );
+
+    for (const [query, expected] of [
+      ['EHR', ['11000000']],
+      ['Education and Human Resources', ['11000000']],
+      ['HRD', ['11060000']],
+      ['Human Resource Development', ['11060000']],
+      ['Office of Cyberinfrastructure', ['05090000', '05260000']],
+      ['PLR', ['06090000']],
+      ['ATM', ['06020000']],
+      ['BES', ['07020000']],
+      ['Bioengineering & Environmental Systems', ['07020000']],
+      ['CMS', ['07030000']],
+      ['ESIE', ['11090000']],
+      ['Elementary', ['11090000']],
+    ] as const) {
+      const result = await list('organizations', query);
+      expect(result.values, query).toEqual(expected);
+      expect(result.text, query).toContain(expected[0]);
+    }
+    // Short abbreviations that also appear as substrings in other names (Capacity, Impacts, Officer, Social).
+    for (const [query, expected] of [
+      ['ACI', '05090000'],
+      ['CTS', '07020000'],
+      ['OCI', '05090000'],
+      ['ICER', '06010000'],
+    ] as const) {
+      const result = await list('organizations', query);
+      expect(result.values, query).toContain(expected);
+      expect(result.text, query).toContain(expected);
+    }
+
+    expect(entry('07030000')?.details).not.toContain('DMI');
+    const dmi = await list('organizations', 'formerly DMI');
+    expect(dmi.values).toEqual([]);
+    expect(dmi.output.notice).toContain(NO_ENTRY);
   });
 
   it('that the caller stops waiting for are cancelled', async () => {
@@ -254,7 +313,7 @@ it('award_types are the ten that award_type takes', async () => {
 });
 
 it('assistance_listings are the titles SAM.gov gives, three of them inactive', async () => {
-  const { output } = await list('assistance_listings');
+  const { entry, output, text } = await list('assistance_listings');
   expect(output.entries.map(({ name, value }) => [value, name])).toEqual([
     ['47.041', 'Engineering'],
     ['47.049', 'Mathematical and Physical Sciences'],
@@ -271,9 +330,24 @@ it('assistance_listings are the titles SAM.gov gives, three of them inactive', a
     ['47.083', 'Integrative Activities'],
     ['47.084', 'Technology, Innovation, and Partnerships'],
   ]);
+  const INACTIVE =
+    'Inactive. NSF files its old awards under current listings, so aln finds none; USAspending keeps this number.';
+  const RECOVERY = `${INACTIVE} For Recovery Act awards, send 6890 in programs.`;
+  expect(entry('47.080')?.details).toBe(INACTIVE);
+  expect(entry('47.081')?.details).toBe(INACTIVE);
+  expect(entry('47.082')?.details).toBe(RECOVERY);
   expect(
-    output.entries.filter(({ details }) => details?.includes('Inactive')).map((e) => e.value),
+    output.entries.filter(({ details }) => details !== undefined).map(({ value }) => value),
   ).toEqual(['47.080', '47.081', '47.082']);
+  const plain = unescapeMarkdown(text);
+  expect(plain).toContain(INACTIVE);
+  expect(plain).toContain(RECOVERY);
+  expect((await list('assistance_listings', '6890')).values).toEqual(['47.082']);
+  expect((await list('assistance_listings', 'USAspending')).values).toEqual([
+    '47.080',
+    '47.081',
+    '47.082',
+  ]);
 });
 
 describe('query_syntax', () => {
@@ -376,9 +450,10 @@ describe('fields', () => {
       'collaborative_awards',
       /collaborative.*If partner awards.*fewer than awards.*dollars are not counted twice/,
     ],
+    ['pi_id', /nine-digit.*lead.*leading zeros.*former PI.*transfer.*two.*does not filter/i],
     [
       'awardee.kind',
-      /city of a person is withheld.*host institution \(name only in search rows and SQL; with state and country in full records\)/,
+      /city of a person is withheld.*host institution \(name only in search rows; with state and country in full records and SQL\)/,
     ],
     ['[email withheld]', /\[phone withheld\].*never returned/],
   ])('say of %s what the figures rest on', async (field, meaning) => {
@@ -421,6 +496,15 @@ describe('coverage', () => {
     expect(output.entries.map(({ details, value }) => `${value}: ${details}`).join('\n')).toMatch(
       what,
     );
+  });
+
+  it('points to NSF funding rates on both structuredContent and content[] without escaping the URL', async () => {
+    const expected =
+      'NSF does not publish declined proposals, reviewers, or reviews, so a success rate cannot be worked out from awards. NSF publishes its own funding rates at https://www.nsf.gov/about/nsf-by-the-numbers.';
+    const { entry, text } = await list('coverage');
+    expect(entry('Funded awards only')?.details).toBe(expected);
+    expect(text).toContain(expected);
+    expect((await list('coverage', 'funding rates')).values).toEqual(['Funded awards only']);
   });
 
   it('says how many matches nsf_search_awards serves', async () => {
@@ -523,6 +607,7 @@ describe('contains', () => {
     ['assistance_listings', 'social behavioral & economic', ['47.075']],
     ['fields', 'unallocated', ['by_obligation_year', 'unallocated_amount']],
     ['fields', '"unallocated_amount"', ['by_obligation_year', 'unallocated_amount']],
+    ['fields', 'pi_id', ['pi_id']],
     ['fields', 'collaborative', ['collaborative_awards']],
     ['coverage', 'public domain', ['Reuse and credit']],
     ['coverage', 'collaborative title_only', ['Collaborative awards']],

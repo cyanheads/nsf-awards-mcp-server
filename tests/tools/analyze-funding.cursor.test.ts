@@ -473,6 +473,7 @@ describe('filters sent with a cursor', () => {
   const ORIGINAL: AnalysisInput = {
     awardee_parent_uei: 'ABCDEFGHJKL2',
     awardee_states: ['WA', 'OR'],
+    performance_country: 'Germany',
     programs: ['LTER', 'CAREER', '165000'],
     query: 'coral reef',
     status: 'active',
@@ -482,6 +483,7 @@ describe('filters sent with a cursor', () => {
   it.each<[string, AnalysisInput]>([
     ['the same', ORIGINAL],
     ['a lowercase parent', { awardee_parent_uei: 'abcdefghjkl2' }],
+    ['a country code for the same performance_country', { performance_country: 'de' }],
     ['a part of them', { status: 'active' }],
     ['lists in another order', { awardee_states: ['OR', 'WA'] }],
     ['full names of states', { awardee_states: ['Oregon', 'wa'] }],
@@ -498,6 +500,7 @@ describe('filters sent with a cursor', () => {
 
   it.each<[string, AnalysisInput]>([
     ['another value', { awardee_states: ['CA'] }],
+    ['another performance_country', { performance_country: 'France' }],
     ['another parent', { awardee_parent_uei: 'X5NKD2NFF2V3' }],
     ['a part of a list', { awardee_states: ['WA'] }],
     ['a longer list', { programs: ['LTER', 'CAREER', '165000', '118100'] }],

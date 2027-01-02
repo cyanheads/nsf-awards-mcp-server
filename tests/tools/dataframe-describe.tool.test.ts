@@ -76,11 +76,13 @@ describe('a canvas', () => {
         },
       ],
     });
-    expect(output.tables[0]?.columns).toHaveLength(30);
+    expect(output.tables[0]?.columns).toHaveLength(33);
     expect(output.tables[0]?.columns).toEqual(
       expect.arrayContaining([
         { name: 'id', type: 'VARCHAR' },
+        { name: 'pi_id', type: 'VARCHAR' },
         { name: 'awardee_parent_uei', type: 'VARCHAR' },
+        { name: 'performance_country', type: 'VARCHAR' },
         { name: 'award_date', type: 'DATE' },
         { name: 'award_fiscal_year', type: 'INTEGER' },
         { name: 'terminated', type: 'BOOLEAN' },
@@ -94,10 +96,13 @@ describe('a canvas', () => {
       aln: '47.050',
       awardee_name: 'Reef_*State* | University',
       awardee_parent_uei: 'abcdefghjkl2',
+      performance_country: 'de',
     });
     const { output, text } = await describeCanvas(dataset.canvas_id);
-    for (const table of output.tables)
+    for (const table of output.tables) {
       expect(table.cohort?.filters.awardee_parent_uei).toBe('ABCDEFGHJKL2');
+      expect(table.cohort?.filters.performance_country).toBe('Germany');
+    }
     const plain = unescapeMarkdown(text);
     for (const { path, value } of leavesOf(output)) {
       const shown = path.endsWith('obligated_total') ? '$500,001,234.50' : String(value);
