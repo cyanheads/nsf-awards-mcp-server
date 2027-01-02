@@ -82,4 +82,37 @@ describe('entries', () => {
     const live = new OrganizationList([['01150000', 'OPP - Polar Office']]);
     expect(live.entries().find(({ code }) => code === '01150000')?.label).toBe('OPP: Polar Office');
   });
+
+  it('attach former names to successor entries and omit them elsewhere', () => {
+    const withFormer = new OrganizationList([
+      ['05090000', 'OAC - Office of Advanced Cyberinfrastructure (OAC)'],
+      ['05260000', 'OAC - Office of Advanced Cyberinfrastructure'],
+      [
+        '07020000',
+        'CBET - Division of Chemical, Bioengineering, Environmental, and Transport Systems',
+      ],
+      ['07220000', 'CBET - Chemical, Bioengineering, Energy, & Transport Systems'],
+      ['11000000', 'EDU - Directorate for STEM Education'],
+      ['11090000', 'DRL - Division of Research on Learning in Formal and Informal Settings (DRL)'],
+    ]);
+    const of = (code: string) => withFormer.entries().find((item) => item.code === code);
+    expect(of('11000000')?.formerNames).toEqual([
+      { abbreviation: 'EHR', name: 'Education and Human Resources' },
+    ]);
+    expect(of('05090000')?.formerNames).toEqual([
+      { abbreviation: 'ACI', name: 'Advanced Cyberinfrastructure' },
+      { abbreviation: 'OCI', name: 'Office of Cyberinfrastructure' },
+    ]);
+    expect(of('07020000')?.formerNames).toEqual([
+      { abbreviation: 'BES', name: 'Bioengineering and Environmental Systems' },
+      { abbreviation: 'CTS', name: 'Chemical and Transport Systems' },
+    ]);
+    expect(of('11090000')?.formerNames).toEqual([
+      { abbreviation: 'ESIE', name: 'Elementary, Secondary, and Informal Education' },
+    ]);
+    expect(of('05260000')).not.toHaveProperty('formerNames');
+    expect(of('07220000')).not.toHaveProperty('formerNames');
+    expect(of('01020000')).not.toHaveProperty('formerNames');
+    expect(of('01150000')).not.toHaveProperty('formerNames');
+  });
 });

@@ -98,6 +98,179 @@ describe('OrganizationList', () => {
         expect('message' in match && match.message).not.toMatch(/zyxq/i);
       },
     );
+
+    it.each(['directorate', 'division'] as const)(
+      'refuses split former division DMI as a %s without repeating it',
+      (level) => {
+        const match = list.resolve(level, 'DMI');
+        expect(match).toEqual({ message: expect.stringMatching(/not on NSF's list/), ok: false });
+        expect('message' in match && match.message).not.toMatch(/dmi/i);
+      },
+    );
+  });
+
+  describe('former names', () => {
+    it.each([
+      ['directorate', 'EHR', '11000000', 'EHR is now EDU 11000000.'],
+      ['directorate', 'ehr', '11000000', 'EHR is now EDU 11000000.'],
+      [
+        'division',
+        'HRD',
+        '11060000',
+        'HRD is now EES 11060000. Awards still running at the 2026 reorganization moved from 11060000 to one of EDCP 11200000, WTC 11210000, SFT 11220000, EIT 11230000, ECBT 11240000; repeat the call with the new code for those.',
+      ],
+      [
+        'division',
+        'hrd',
+        '11060000',
+        'HRD is now EES 11060000. Awards still running at the 2026 reorganization moved from 11060000 to one of EDCP 11200000, WTC 11210000, SFT 11220000, EIT 11230000, ECBT 11240000; repeat the call with the new code for those.',
+      ],
+      [
+        'division',
+        'ACI',
+        '05090000',
+        'ACI is now OAC 05090000. Awards still running at the 2026 reorganization moved from 05090000 to OAC 05260000; repeat the call with the new code for those.',
+      ],
+      [
+        'division',
+        'ICER',
+        '06010000',
+        'ICER is now RISE 06010000. Awards still running at the 2026 reorganization moved from 06010000 to GCP 06200000; repeat the call with the new code for those.',
+      ],
+      [
+        'division',
+        'PLR',
+        '06090000',
+        'PLR is now OPP 06090000. OPP awards are also filed under 01020000 and 01150000; repeat the call with each code for the rest.',
+      ],
+      [
+        'division',
+        'ATM',
+        '06020000',
+        'ATM is now AGS 06020000. Awards still running at the 2026 reorganization moved from 06020000 to GCP 06200000; repeat the call with the new code for those.',
+      ],
+      [
+        'division',
+        'BES',
+        '07020000',
+        'BES is now CBET 07020000. Awards still running at the 2026 reorganization moved from 07020000 to CBET 07220000; repeat the call with the new code for those.',
+      ],
+      [
+        'division',
+        'CTS',
+        '07020000',
+        'CTS is now CBET 07020000. Awards still running at the 2026 reorganization moved from 07020000 to CBET 07220000; repeat the call with the new code for those.',
+      ],
+      [
+        'division',
+        'CMS',
+        '07030000',
+        'CMS is now CMMI 07030000. Awards still running at the 2026 reorganization moved from 07030000 to CMMI 07230000; repeat the call with the new code for those.',
+      ],
+      [
+        'division',
+        'OCI',
+        '05090000',
+        'OCI is now OAC 05090000. Awards still running at the 2026 reorganization moved from 05090000 to OAC 05260000; repeat the call with the new code for those.',
+      ],
+      [
+        'division',
+        'ESIE',
+        '11090000',
+        'ESIE is now DRL 11090000. Awards still running at the 2026 reorganization moved from 11090000 to one of EDCP 11200000, WTC 11210000, SFT 11220000, EIT 11230000, ECBT 11240000; repeat the call with the new code for those.',
+      ],
+    ] as const)(
+      'resolves former %s %s to %s with its chained notice',
+      (level, abbreviation, code, notice) => {
+        expect(list.resolve(level, abbreviation)).toEqual({ code, notice, ok: true });
+      },
+    );
+
+    it.each([
+      ['directorate', 'Education and Human Resources', 'EHR', '11000000'],
+      ['directorate', 'Directorate for Education and Human Resources', 'EHR', '11000000'],
+      ['directorate', 'Education & Human Resources', 'EHR', '11000000'],
+      ['division', 'Human Resource Development', 'HRD', '11060000'],
+      ['division', 'Division of Human Resource Development', 'HRD', '11060000'],
+      ['division', 'Atmospheric Sciences', 'ATM', '06020000'],
+      ['division', 'Division of Atmospheric Sciences', 'ATM', '06020000'],
+      ['division', 'Bioengineering and Environmental Systems', 'BES', '07020000'],
+      ['division', 'Bioengineering & Environmental Systems', 'BES', '07020000'],
+      ['division', 'Chemical and Transport Systems', 'CTS', '07020000'],
+      ['division', 'Civil and Mechanical Systems', 'CMS', '07030000'],
+      ['division', 'Office of Cyberinfrastructure', 'OCI', '05090000'],
+      ['division', 'Cyberinfrastructure', 'OCI', '05090000'],
+      ['division', 'Elementary, Secondary, and Informal Education', 'ESIE', '11090000'],
+      ['division', 'Division of Elementary, Secondary & Informal Education', 'ESIE', '11090000'],
+    ] as const)(
+      'resolves former %s name %s identically to %s without echoing caller text',
+      (level, name, abbreviation, code) => {
+        const match = list.resolve(level, name);
+        expect(match).toMatchObject({ code, ok: true });
+        expect(match).toEqual(list.resolve(level, abbreviation));
+      },
+    );
+
+    it('lets NSF list matches take precedence over former names when full names overlap', () => {
+      // Advanced Cyberinfrastructure hits OAC (05090000 + 05260000) -> 05260000.
+      const aci = list.resolve('division', 'Advanced Cyberinfrastructure');
+      expect(aci).toEqual(list.resolve('division', 'OAC'));
+      expect('notice' in aci && aci.notice).not.toContain('ACI is now');
+
+      // Integrative and Collaborative Education and Research hits RISE 06010000 directly.
+      const icer = list.resolve('division', 'Integrative and Collaborative Education and Research');
+      expect(icer).toEqual(list.resolve('division', 'RISE'));
+      expect('notice' in icer && icer.notice).not.toContain('ICER is now');
+
+      // Polar Programs stays ambiguous across all three OPP division codes.
+      const plr = list.resolve('division', 'Polar Programs');
+      expect(plr.ok).toBe(false);
+      for (const code of ['01020000', '01150000', '06090000'])
+        expect('message' in plr && plr.message).toContain(code);
+    });
+
+    it.each([
+      ['division', 'EHR', 'directorate'],
+      ['division', 'Directorate for Education and Human Resources', 'directorate'],
+      ['directorate', 'HRD', 'division'],
+      ['directorate', 'ACI', 'division'],
+      ['directorate', 'ICER', 'division'],
+      ['directorate', 'PLR', 'division'],
+      ['directorate', 'ATM', 'division'],
+      ['directorate', 'BES', 'division'],
+      ['directorate', 'CTS', 'division'],
+      ['directorate', 'CMS', 'division'],
+      ['directorate', 'OCI', 'division'],
+      ['directorate', 'Office of Cyberinfrastructure', 'division'],
+      ['directorate', 'ESIE', 'division'],
+    ] as const)('refuses former %s %s as the wrong level', (level, value, right) => {
+      expect(list.resolve(level, value)).toEqual({
+        message: expect.stringMatching(new RegExp(`\\b${level}\\b.*\\b${right}\\b`)),
+        ok: false,
+      });
+    });
+
+    it('uses a live target abbreviation when present and falls back to the bundled one when absent', () => {
+      const renamed = new OrganizationList([['11060000', 'NEW - Renamed Division']]);
+      expect(renamed.resolve('division', 'HRD')).toEqual({
+        code: '11060000',
+        notice: 'HRD is now NEW 11060000.',
+        ok: true,
+      });
+
+      const sparse = new OrganizationList([['03000000', 'MPS - Physical Sciences']]);
+      expect(sparse.resolve('directorate', 'EHR')).toEqual({
+        code: '11000000',
+        notice:
+          "EHR is now EDU 11000000. NSF's organization list does not have 11000000; it was used as sent.",
+        ok: true,
+      });
+    });
+
+    it('lets a live NSF abbreviation take precedence over the former-name map', () => {
+      const reused = new OrganizationList([['11190000', 'EHR - Reused Code']]);
+      expect(reused.resolve('division', 'EHR')).toEqual({ code: '11190000', ok: true });
+    });
   });
 
   describe('a name', () => {
@@ -201,6 +374,20 @@ describe('OrganizationList', () => {
     it('is absent in a directorate without a 2026 division', () => {
       expect(noticeFor('10010000')).toBe('');
     });
+
+    it.each(['IIP', 'iip', 'Division of Industrial Innovation and Partnerships', '07070000'])(
+      'points %s to TI 15030000 and EEC 07050000 instead of ENG 2026 divisions',
+      (value) => {
+        const match = list.resolve('division', value);
+        expect(match).toEqual({
+          code: '07070000',
+          notice:
+            'Most former IIP awards moved out of 07070000: NSF files SBIR, STTR, PFI, and I-Corps under TI 15030000, and Industry-University Cooperative Research Centers (IUCRC, 576100) under EEC 07050000; repeat the call with those codes for the rest.',
+          ok: true,
+        });
+        expect('notice' in match && match.notice).not.toMatch(/072[0-4]0000/);
+      },
+    );
   });
 
   describe('notice for a 2026 division', () => {
@@ -286,7 +473,22 @@ describe('ORGANIZATION_ABBREVIATIONS', () => {
   it('holds each abbreviation of the bundled list without its name', () => {
     for (const abbreviation of ['MPS', 'DMR', 'MRS', 'OPP', 'EF', 'RIRI', 'EES'])
       expect(ORGANIZATION_ABBREVIATIONS).toContain(abbreviation);
-    for (const other of ['HRD', 'NSF', 'Office', ''])
+    for (const other of [
+      'EHR',
+      'HRD',
+      'ACI',
+      'ICER',
+      'PLR',
+      'ATM',
+      'BES',
+      'CTS',
+      'CMS',
+      'OCI',
+      'ESIE',
+      'NSF',
+      'Office',
+      '',
+    ])
       expect(ORGANIZATION_ABBREVIATIONS).not.toContain(other);
     expect([...ORGANIZATION_ABBREVIATIONS].filter((text) => !/^[A-Z]{2,5}$/.test(text))).toEqual(
       [],

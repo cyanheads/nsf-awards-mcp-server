@@ -61,6 +61,8 @@ describe('one number', () => {
     ['IRI-9411306', '9411306'],
     ['NCR-9527163', '9527163'],
     ['ANIR-9810444', '9810444'],
+    ['ESIE-0610156', '0610156'],
+    ['ESIE0610156', '0610156'],
   ])('reads closed-division entry %j as %s without a doubt', (entry, number) => {
     expect(readAwardNumbers(entry)).toMatchObject([{ number }]);
     expect(doubtsIn(entry)).toEqual([]);
@@ -77,6 +79,7 @@ describe('one number', () => {
     'DDM',
     'DMC',
     'DPP',
+    'ESIE',
     'GER',
     'IRI',
     'MCS',

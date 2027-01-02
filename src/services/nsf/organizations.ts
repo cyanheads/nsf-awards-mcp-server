@@ -135,10 +135,68 @@ const SUPPLEMENT: ReadonlyArray<readonly [string, string]> = [
   ['01150000', 'OPP - Office of Polar Programs'],
 ];
 
+/** Bundled code to abbreviation, used for award-number prefixes and former-name fallbacks. */
+const BUNDLED_ABBREVIATIONS: ReadonlyMap<string, string> = new Map(
+  [...BUNDLED_NAMES, ...SUPPLEMENT].map(([code, text]) => [code, text.slice(0, text.indexOf(' '))]),
+);
+
 /** Every abbreviation on the list that comes with the server. */
 export const ORGANIZATION_ABBREVIATIONS: ReadonlySet<string> = new Set(
-  [...BUNDLED_NAMES, ...SUPPLEMENT].map(([, text]) => text.slice(0, text.indexOf(' '))),
+  BUNDLED_ABBREVIATIONS.values(),
 );
+
+/** A former abbreviation and official name that moved to a successor code. */
+interface FormerOrganization {
+  abbreviation: string;
+  name: string;
+}
+
+interface FormerEntry extends FormerOrganization {
+  code: string;
+}
+
+/** Renamed directorates and divisions whose awards NSF moved under one successor code. */
+const FORMER_NAMES: readonly FormerEntry[] = [
+  { abbreviation: 'EHR', code: '11000000', name: 'Education and Human Resources' },
+  { abbreviation: 'HRD', code: '11060000', name: 'Human Resource Development' },
+  { abbreviation: 'ACI', code: '05090000', name: 'Advanced Cyberinfrastructure' },
+  {
+    abbreviation: 'ICER',
+    code: '06010000',
+    name: 'Integrative and Collaborative Education and Research',
+  },
+  { abbreviation: 'PLR', code: '06090000', name: 'Polar Programs' },
+  { abbreviation: 'ATM', code: '06020000', name: 'Atmospheric Sciences' },
+  { abbreviation: 'BES', code: '07020000', name: 'Bioengineering and Environmental Systems' },
+  { abbreviation: 'CTS', code: '07020000', name: 'Chemical and Transport Systems' },
+  { abbreviation: 'CMS', code: '07030000', name: 'Civil and Mechanical Systems' },
+  { abbreviation: 'OCI', code: '05090000', name: 'Office of Cyberinfrastructure' },
+  {
+    abbreviation: 'ESIE',
+    code: '11090000',
+    name: 'Elementary, Secondary, and Informal Education',
+  },
+];
+
+const FORMER_BY_ABBREVIATION: ReadonlyMap<string, FormerEntry> = new Map(
+  FORMER_NAMES.map((entry) => [entry.abbreviation, entry]),
+);
+const FORMER_BY_FIELD: ReadonlyMap<string, FormerEntry> = new Map(
+  FORMER_NAMES.map((entry) => [fieldOf(entry.name), entry]),
+);
+const FORMER_BY_CODE: ReadonlyMap<string, readonly FormerOrganization[]> = new Map(
+  Map.groupBy(FORMER_NAMES, ({ code }) => code)
+    .entries()
+    .map(([code, entries]) => [
+      code,
+      entries.map(({ abbreviation, name }) => ({ abbreviation, name })),
+    ]),
+);
+
+/** Industrial Innovation and Partnerships: split into TI and EEC; `07070000` holds leftovers. */
+const IIP_CODE = '07070000';
+const IIP_NOTICE =
+  'Most former IIP awards moved out of 07070000: NSF files SBIR, STTR, PFI, and I-Corps under TI 15030000, and Industry-University Cooperative Research Centers (IUCRC, 576100) under EEC 07050000; repeat the call with those codes for the rest.';
 
 const HOUR_MS = 60 * 60 * 1_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -157,6 +215,8 @@ interface OrganizationEntry {
   code: string;
   /** Abbreviation of a division's directorate. A few divisions have none on NSF's list. */
   directorate?: string | undefined;
+  /** Former abbreviations and official names that resolve to this code. */
+  formerNames?: readonly FormerOrganization[] | undefined;
   /** Whether it is a division created in the 2026 reorganization. */
   isFrom2026: boolean;
   /** `MMS: Mathematical Science Section`. */
@@ -195,9 +255,11 @@ export class OrganizationList {
     return [...this.byCode.keys()].sort().map((code) => {
       const level = levelOf(code);
       const parent = level === 'division' ? this.byCode.get(directorateOf(code)) : undefined;
+      const formerNames = FORMER_BY_CODE.get(code);
       return {
         code,
         directorate: parent?.abbreviation,
+        ...(formerNames && { formerNames }),
         isFrom2026: isFrom2026(code),
         label: this.label(code),
         level,
@@ -214,18 +276,21 @@ export class OrganizationList {
     const abbreviated = this.all().filter(
       ({ abbreviation }) => abbreviation.toUpperCase() === wanted,
     );
+    const field = abbreviated.length === 0 ? fieldOf(value) : '';
     const named =
       abbreviated.length > 0
         ? abbreviated
-        : this.all().filter(({ name }) => fieldOf(name) === fieldOf(value));
+        : this.all().filter(({ name }) => fieldOf(name) === field);
     const matches = named.filter(({ code }) => levelOf(code) === level);
-    if (matches.length === 0)
-      return named.length > 0
-        ? wrongLevel(level)
-        : {
-            ok: false,
-            message: `${level} is not on NSF's list. Send its full name, an abbreviation such as ${level === 'division' ? 'MMS' : 'MPS'}, or an 8-digit code.`,
-          };
+    if (matches.length === 0) {
+      if (named.length > 0) return wrongLevel(level);
+      const former = FORMER_BY_ABBREVIATION.get(wanted) ?? FORMER_BY_FIELD.get(field);
+      if (former) return this.acceptFormer(level, former);
+      return {
+        ok: false,
+        message: `${level} is not on NSF's list. Send its full name, an abbreviation such as ${level === 'division' ? 'MMS' : 'MPS'}, or an 8-digit code.`,
+      };
+    }
     const current = matches.filter(({ code }) => isFrom2026(code));
     const [match, another] = current.length > 0 ? current : matches;
     // Only a shared abbreviation ties a 2026 division to an older one, and the notice goes by it.
@@ -246,6 +311,19 @@ export class OrganizationList {
     return { ok: true, code, ...(notice && { notice }) };
   }
 
+  private acceptFormer(level: OrganizationLevel, former: FormerEntry): OrganizationMatch {
+    if (levelOf(former.code) !== level) return wrongLevel(level);
+    const current =
+      this.byCode.get(former.code)?.abbreviation ?? BUNDLED_ABBREVIATIONS.get(former.code);
+    const renamed = `${former.abbreviation} is now ${current ? `${current} ` : ''}${former.code}.`;
+    const follow = this.noticeFor(former.code);
+    return {
+      ok: true,
+      code: former.code,
+      notice: follow ? `${renamed} ${follow}` : renamed,
+    };
+  }
+
   /** What to know about a code before trusting that it covers a field. */
   private noticeFor(code: string): string | undefined {
     const organization = this.byCode.get(code);
@@ -257,6 +335,7 @@ export class OrganizationList {
         divisions.length > 1 ? ['divisions', 'each code'] : ['division', 'that code'];
       return `${organization.abbreviation} ${code} shares its name with the ${noun} ${codesOf(divisions)}, whose awards are not part of this directorate; for those, send ${each} as division instead.`;
     }
+    if (code === IIP_CODE) return IIP_NOTICE;
 
     const divisions = this.all().filter((other) => levelOf(other.code) === 'division');
     const isNamesake = ({ abbreviation }: Organization) =>
