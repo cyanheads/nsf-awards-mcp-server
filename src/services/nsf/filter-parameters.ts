@@ -67,6 +67,10 @@ export function toParameters(applied: AppliedFilters): NormalizedFilters['parame
   });
   const siteStates = applied.performance_state && filedStates(applied.performance_state).join(',');
   add('performance_state', siteStates, 'perfStateCode', { name: 'perf_inst.perf_st_code' });
+  const siteCountries = applied.performance_country && countryCodes(applied.performance_country);
+  add('performance_country', siteCountries, 'perfCountryCode', {
+    name: 'perf_inst.perf_ctry_code',
+  });
   add('performance_district', filedDistricts(applied.performance_district), 'perfDistrictCode', {
     name: 'perf_inst.perf_st_cong_dist',
   });
@@ -129,15 +133,19 @@ function catchesHistoricalByMistake({ award_date_from: from, award_date_to: to }
 }
 
 /** Whether NSF can take a name in several spellings: only one of a single word. */
-export const isOneWord = (name: string) => /^[\p{L}\p{M}]+$/u.test(name);
+export const isOneWord = (name: string) => /^[\p{L}\p{M}]+(?:'[\p{L}\p{M}]+)*$/u.test(name);
 
 /**
  * NSF finds every name that starts with a bare one, so `Li` finds Liu. In quotes it matches a whole
  * word, which finds hyphenated names too. Several words in quotes each match alone. So one word can
- * bring its spelling without accents, and names of several words or halves stay bare.
+ * bring its spellings without accents or apostrophes, and names of several words, hyphens, or
+ * periods stay bare.
  */
-const wholeWord = (name: string | undefined) =>
-  name && isOneWord(name) ? `"${[...new Set([name, plainLetters(name)])].join(' ')}"` : name;
+const wholeWord = (name: string | undefined) => {
+  if (!name || !isOneWord(name)) return name;
+  const joined = name.replaceAll("'", '');
+  return `"${[...new Set([name, plainLetters(name), joined, plainLetters(joined)])].join(' ')}"`;
+};
 
 /** The letter of a first name given as an initial, for every name that starts with it. */
 export const initialOf = (name = '') => /^(\p{L})\.?$/u.exec(name)?.[1];

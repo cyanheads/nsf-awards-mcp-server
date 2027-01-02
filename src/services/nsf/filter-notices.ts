@@ -9,7 +9,7 @@ import { otherFilings } from './countries.js';
 import { HISTORICAL_BEFORE, HISTORICAL_LOAD, initialOf, isOneWord } from './filter-parameters.js';
 import { plainLetters } from './fold-name.js';
 import type { RewrittenQuery } from './query-grammar.js';
-import { FELLOWSHIP } from './reference-data.js';
+import { FELLOWSHIP, retiredAlnNote } from './reference-data.js';
 import { searchableText } from './spellings.js';
 
 /** Abstracts are rare on awards made before this date. */
@@ -22,10 +22,14 @@ const COUNTRY_KNOWN_FROM = '1980-01-01';
 interface Origin {
   /** The one fiscal year whose money is wanted, which rules out awards that had expired by then. */
   fiscalYear: number | undefined;
+  /** Whether any `programs` entry was sent as a code (or matched the 4-letter code fallback). */
+  hasRawProgramCode: boolean;
   /** The filters as they were sent. */
   input: AwardFilterInput;
   /** What NSF's lists said about organizations and programs. */
   lookupNotices: string[];
+  /** Codes resolved via NSF's live program lookup (excluding bundled acronyms and raw codes). */
+  lookupProgramCodes: string[];
   query: RewrittenQuery | undefined;
   /** NSF's awardee filing name when `performance_site` matches a known official institution name. */
   siteAlternateName: string | undefined;
@@ -34,12 +38,13 @@ interface Origin {
 /** Everything a caller should know about these filters, by when it holds. */
 export function explainFilters(
   applied: AppliedFilters,
-  { fiscalYear, input, lookupNotices, query, siteAlternateName }: Origin,
+  origin: Origin,
 ): Pick<NormalizedFilters, 'matchNotices' | 'noMatchHints' | 'notices'> {
+  const { fiscalYear, lookupNotices, query, siteAlternateName } = origin;
   const hasTwin = hasOtherForm(applied.awardee_name) || hasOtherForm(applied.performance_site);
   return {
     matchNotices: shortFormNotices(applied),
-    noMatchHints: noMatchHints(input, applied, query),
+    noMatchHints: noMatchHints(applied, origin),
     notices: [
       ...(query?.notices ?? []),
       /[\p{L}\p{N}][+#]/u.test(query?.sent ?? '') &&
@@ -70,6 +75,7 @@ const LATER_ONLY = [
   'awardee_parent_uei',
   'directorate',
   'division',
+  'performance_country',
   'performance_district',
   'performance_site',
   'performance_state',
@@ -174,31 +180,74 @@ const reaches = ([first, last]: readonly [string, string], from: string, to = la
 const hasAccents = (name: string) => plainLetters(name) !== name;
 
 /**
- * Names the inputs whose accents went to NSF only as typed. It reads OR in a name as a name, and it
- * records some program officers with their accents.
+ * Names the inputs whose accents, apostrophes, or periods went to NSF only as typed. NSF reads OR
+ * in a name as a name, records some program officers with accents or apostrophes (and ignores
+ * periods in `poName`), and strips the period from a single-letter `person_first_name` initial.
  */
 function oneSpellingNotice(applied: AppliedFilters): string[] {
   const { person_first_name: first, person_last_name: last, program_officer: officer } = applied;
-  const sentOnce = {
-    person_last_name: last && !isOneWord(last) && last,
-    person_first_name: first && (initialOf(first) || !isOneWord(first)) && first,
-    program_officer: officer,
-  };
-  const names = Object.entries(sentOnce)
-    .filter(([, name]) => name && hasAccents(name))
-    .map(([input]) => input);
+  const singleLast = last && !isOneWord(last) ? last : undefined;
+  const singleFirst = first && !isOneWord(first) ? first : undefined;
+  const isInitial = first !== undefined && initialOf(first) !== undefined;
+
+  const checks: ReadonlyArray<{
+    accent: boolean;
+    apostrophe: boolean;
+    input: string;
+    period: boolean;
+  }> = [
+    {
+      input: 'person_last_name',
+      accent: Boolean(singleLast && hasAccents(singleLast)),
+      apostrophe: Boolean(singleLast?.includes("'")),
+      period: Boolean(last?.includes('.')),
+    },
+    {
+      input: 'person_first_name',
+      accent: Boolean(first && (isInitial || singleFirst) && hasAccents(first)),
+      apostrophe: Boolean(singleFirst?.includes("'")),
+      period: Boolean(first && !isInitial && first.includes('.')),
+    },
+    {
+      input: 'program_officer',
+      accent: Boolean(officer && hasAccents(officer)),
+      apostrophe: Boolean(officer?.includes("'")),
+      period: false,
+    },
+  ];
+
+  const names = checks
+    .filter(({ accent, apostrophe, period }) => accent || apostrophe || period)
+    .map(({ input }) => input);
   if (names.length === 0) return [];
+
+  const hasAccent = checks.some(({ accent }) => accent);
+  const someMarks = [
+    checks.some(({ apostrophe }) => apostrophe) && 'apostrophes',
+    checks.some(({ period }) => period) && 'periods',
+  ].filter(Boolean);
+
+  const parts = [
+    hasAccent && 'most names without accents',
+    someMarks.length > 0 &&
+      `${hasAccent ? 'some' : 'some names'} without ${someMarks.join(' or ')}`,
+  ].filter(Boolean);
+
   return [
-    `${new Intl.ListFormat('en').format(names)} ${names.length === 1 ? 'was' : 'were'} searched only as typed, because NSF takes one spelling here. It records most names without accents, so repeat the call without them.`,
+    `${new Intl.ListFormat('en').format(names)} ${names.length === 1 ? 'was' : 'were'} searched only as typed, because NSF takes one spelling here. It records ${parts.join(' and ')}, so repeat the call without them.`,
   ];
 }
 
 // --- No match ------------------------------------------------------------------------------------
 
 function noMatchHints(
-  { awardee_name: awardee, query: typed }: AwardFilterInput,
   applied: AppliedFilters,
-  query: RewrittenQuery | undefined,
+  {
+    hasRawProgramCode,
+    input: { awardee_name: awardee, query: typed },
+    lookupProgramCodes,
+    query,
+  }: Origin,
 ): string[] {
   const isNumber = typed !== undefined && isAwardNumbers(typed);
   const words = isNumber ? undefined : query;
@@ -208,8 +257,14 @@ function noMatchHints(
     hints.push(
       'Only awards with a recorded parent match awardee_parent_uei. Copy awardee.parent_uei from a search result or nsf_get_awards. For a direct recipient, try awardee_uei alone.',
     );
-  if (applied.programs?.some(({ name }) => name === undefined))
-    hints.push('NSF matches nothing for a program code it does not know; try the program by name.');
+  if (hasRawProgramCode)
+    hints.push(
+      'NSF matches nothing for a program code it does not know or that only manages awards; try the program by name.',
+    );
+  if (lookupProgramCodes.length > 0)
+    hints.push(
+      `programs resolved to ${lookupProgramCodes.join(', ')}, which NSF's program filter may match nothing under; search the program name in query with title_only: true and copy the codes from matching awards.`,
+    );
   if (applied.awardee_name)
     hints.push(
       'awardee_name must be part of the name NSF records, such as Massachusetts Institute of Technology for MIT. Try the campus or city word alone (Boulder, Urbana-Champaign, Stony Brook); some universities are recorded as their foundation.',
@@ -226,6 +281,19 @@ function noMatchHints(
     hints.push(
       'awardee_states holds US states and territories only, and an award must match awardee_country too; send one of them.',
     );
+  if (
+    applied.performance_country &&
+    applied.performance_country !== 'United States' &&
+    (applied.performance_state || applied.performance_district)
+  ) {
+    const what =
+      applied.performance_state && applied.performance_district
+        ? 'performance_state and performance_district hold US states, territories, and districts'
+        : applied.performance_state
+          ? 'performance_state holds US states and territories'
+          : 'performance_district holds US congressional districts';
+    hints.push(`${what} only, and an award must match performance_country too; send one of them.`);
+  }
   // Its other two associated states have no award, by state or by country.
   if (applied.awardee_states?.includes('FM'))
     hints.push(
@@ -251,6 +319,8 @@ function noMatchHints(
     );
   if (applied.directorate || applied.division)
     hints.push('Check the code with nsf_list_reference topic organizations.');
+  const retiredAln = applied.aln && retiredAlnNote(applied.aln);
+  if (retiredAln) hints.push(retiredAln);
   const dates = [
     applied.award_date_from,
     applied.award_date_to,

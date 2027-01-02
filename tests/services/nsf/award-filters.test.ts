@@ -7,7 +7,12 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { awardFilterShape, normalizeFilters } from '@/services/nsf/award-filters.js';
+import {
+  AppliedFiltersSchema,
+  awardFilterShape,
+  normalizeFilters,
+} from '@/services/nsf/award-filters.js';
+import { isOneWord } from '@/services/nsf/filter-parameters.js';
 import { filterLookups, getNsfServices } from '@/services/nsf/nsf-services.js';
 import { awardsBody } from '../../helpers/award-rows.js';
 import { countsBody } from '../../helpers/category-counts.js';
@@ -157,6 +162,16 @@ describe('each filter under the name either route gives it', () => {
       [{ perfStateCode: 'DC' }, { 'perf_inst.perf_st_code': 'DC' }],
     ],
     [
+      'performance_country',
+      { performance_country: 'United Kingdom' },
+      [{ perfCountryCode: 'UK' }, { 'perf_inst.perf_ctry_code': 'UK' }],
+    ],
+    [
+      'performance_country with several codes',
+      { performance_country: 'Germany' },
+      [{ perfCountryCode: 'GM,GE,BZ' }, { 'perf_inst.perf_ctry_code': 'GM,GE,BZ' }],
+    ],
+    [
       'performance_site',
       { performance_site: 'Oak Ridge National Laboratory' },
       [
@@ -298,6 +313,7 @@ describe('each filter under the name either route gives it', () => {
       include_co_pi: true,
       max_obligated: 900_000,
       min_obligated: 1_000,
+      performance_country: 'United Kingdom',
       performance_state: 'WA',
       person_first_name: 'Avery',
       person_last_name: 'Lindqvist',
@@ -336,6 +352,7 @@ describe('each filter under the name either route gives it', () => {
       awardeeName: '"Northfield State University"',
       awardeeStateCode: 'WA,OR',
       cfdaNumber: '47.050',
+      perfCountryCode: 'UK',
       perfStateCode: 'WA',
       poName: '"Morgan Tellier"',
       ueiNumber: 'ABCDEFGHJKL1',
@@ -349,6 +366,7 @@ describe('each filter under the name either route gives it', () => {
         'inst.org_prnt_uei_num': 'ABCDEFGHJKL2',
         'inst.st_code': 'WA,OR',
         organization: '"Northfield State University"',
+        'perf_inst.perf_ctry_code': 'UK',
         'perf_inst.perf_st_code': 'WA',
         sign_blck_name: '"Morgan Tellier"',
       },
@@ -373,6 +391,7 @@ describe('an award-date window that ends before NSF loaded its records from befo
     [{ award_date_to: '2004-04-13' }],
     [{ start_date_to: '1975-12-31' }],
     // NSF has no site and no type for those awards, so no other date would find them.
+    [{ award_date_to: '1980-12-31', performance_country: 'United Kingdom' }],
     [{ award_date_to: '1980-12-31', performance_site: 'Riverbend Institute' }],
     [{ award_date_to: '1980-12-31', award_type: 'Standard Grant' }],
     [{ award_date_to: '1980-12-31', awardee_parent_uei: 'ABCDEFGHJKL2' }],
@@ -548,6 +567,50 @@ describe('performance_site', () => {
       'University of Washington Seattle',
       'University of Washington',
     ],
+    ['Virginia Tech', 'Virginia Tech', 'Virginia Polytechnic Institute and State University'],
+    ['University at Buffalo', 'University at Buffalo', 'SUNY at Buffalo'],
+    [
+      'University of Illinois Chicago',
+      'University of Illinois Chicago',
+      'University of Illinois at Chicago',
+    ],
+    ['University at Albany', 'University at Albany', 'SUNY at Albany'],
+    ['City College of New York', 'City College of New York', 'CUNY City College'],
+    ['The City College of New York', 'City College of New York', 'CUNY City College'],
+    ['Binghamton University', 'Binghamton University', 'SUNY at Binghamton'],
+    [
+      'American Museum of Natural History',
+      'American Museum of Natural History',
+      'American Museum Natural History',
+    ],
+    [
+      'The American Museum of Natural History',
+      'American Museum of Natural History',
+      'American Museum Natural History',
+    ],
+    [
+      'University Corporation for Atmospheric Research',
+      'University Corporation for Atmospheric Research',
+      'University Corporation For Atmospheric Res',
+    ],
+    ['St. Louis University', 'St. Louis University', 'Saint Louis University'],
+    [
+      'North Carolina A&T State University',
+      'North Carolina A&T State University',
+      'North Carolina Agricultural & Technical State University',
+    ],
+    [
+      'University of Colorado Denver',
+      'University of Colorado Denver',
+      'University of Colorado at Denver',
+    ],
+    ['CUNY Graduate Center', 'CUNY Graduate Center', 'CUNY Graduate School University Center'],
+    [
+      'Florida A&M University',
+      'Florida A&M University',
+      'Florida Agricultural and Mechanical University',
+    ],
+    ['virginia tech', 'virginia tech', 'Virginia Polytechnic Institute and State University'],
   ])(
     'keeps %s as %s on performance_site and names NSF alternate %s',
     async (typed, sent, alternate) => {
@@ -606,12 +669,52 @@ describe('official institution names on awardee_name', () => {
     ['Georgia Institute of Technology', 'Georgia Tech Research Corporation'],
     ['Purdue University West Lafayette', 'Purdue University'],
     ['University of Washington Seattle', 'University of Washington'],
+    ['University at Buffalo', 'SUNY at Buffalo'],
+    ['university at buffalo', 'SUNY at Buffalo'],
+    ['University of Illinois Chicago', 'University of Illinois at Chicago'],
+    ['University at Albany', 'SUNY at Albany'],
+    ['City College of New York', 'CUNY City College'],
+    ['The City College of New York', 'CUNY City College'],
+    ['the city college of new york', 'CUNY City College'],
+    ['Binghamton University', 'SUNY at Binghamton'],
+    ['American Museum of Natural History', 'American Museum Natural History'],
+    ['The American Museum of Natural History', 'American Museum Natural History'],
+    [
+      'University Corporation for Atmospheric Research',
+      'University Corporation For Atmospheric Res',
+    ],
+    ['St. Louis University', 'Saint Louis University'],
+    ['University of Colorado Denver', 'University of Colorado at Denver'],
+    ['CUNY Graduate Center', 'CUNY Graduate School University Center'],
   ])('maps %s to %s on both routes', async (typed, sent) => {
     const { applied, awards, notices, refine } = await accepted({ awardee_name: typed });
     expect(applied.awardee_name).toBe(sent);
     expect(awards.awardeeName).toBe(`"${sent}"`);
     expect(refine[0]?.organization).toBe(`"${sent}"`);
     expect(notices).toEqual([]);
+  });
+
+  it.each([
+    ['Virginia Tech', 'Virginia Polytechnic Institute and State University'],
+    ['virginia tech', 'Virginia Polytechnic Institute and State University'],
+    [
+      'North Carolina A&T State University',
+      'North Carolina Agricultural & Technical State University',
+    ],
+    [
+      'north carolina a&t state university',
+      'North Carolina Agricultural & Technical State University',
+    ],
+    ['Florida A&M University', 'Florida Agricultural and Mechanical University'],
+    ['FLORIDA A&M UNIVERSITY', 'Florida Agricultural and Mechanical University'],
+  ])('maps %s to %s on both routes with the &/and notice', async (typed, sent) => {
+    const { applied, awards, notices, refine } = await accepted({ awardee_name: typed });
+    expect(applied.awardee_name).toBe(sent);
+    expect(awards.awardeeName).toBe(`"${sent}"`);
+    expect(refine[0]?.organization).toBe(`"${sent}"`);
+    expect(notices).toEqual([
+      'NSF records some names with & and others with and; repeat the call with the other form for the rest.',
+    ]);
   });
 
   it.each([
@@ -625,11 +728,18 @@ describe('official institution names on awardee_name', () => {
     ],
     ['Georgia Institute of Technology Foundation', 'Georgia Institute of Technology Foundation'],
     ['University of Washington Bothell', 'University of Washington Bothell'],
-  ])('leaves longer institution name unaliased: %s -> %s', async (typed, sent) => {
-    const { applied, awards, refine } = await accepted({ awardee_name: typed });
+    ['Virginia Tech Applied Research Corporation', 'Virginia Tech Applied Research Corporation'],
+    ['University at Buffalo Foundation', 'University at Buffalo Foundation'],
+    ['Washington University in St. Louis', 'Washington University in St. Louis'],
+    ['Texas A&M University-College Station', 'Texas A&M University-College Station'],
+    ['University of Hawaii at Manoa', 'University of Hawaii at Manoa'],
+    ['Columbia University in the City of New York', 'Columbia University in the City of New York'],
+  ])('leaves longer or excluded institution name unaliased: %s -> %s', async (typed, sent) => {
+    const { applied, awards, notices, refine } = await accepted({ awardee_name: typed });
     expect(applied.awardee_name).toBe(sent);
     expect(awards.awardeeName).toBe(`"${sent}"`);
     expect(refine[0]?.organization).toBe(`"${sent}"`);
+    expect(notices).toEqual([]);
   });
 
   it('suggests trying the campus or city word alone in noMatchHints', async () => {
@@ -656,7 +766,6 @@ describe('program_officer', () => {
     ['"Smyth, Robyn"', 'Robyn Smyth'],
     ['Smith, V.', 'V. Smith'],
     ['Smith\u2013Doerr, Ana', 'Ana Smith-Doerr'],
-    ['O’Hara, Ana', "Ana O'Hara"],
   ])('flips %s to %s on both routes', async (typed, sent) => {
     const { applied, awards, notices, refine } = await accepted({ program_officer: typed });
     expect(applied.program_officer).toBe(sent);
@@ -664,6 +773,25 @@ describe('program_officer', () => {
     expect(refine[0]?.sign_blck_name).toBe(`"${sent}"`);
     expect(notices).toEqual([]);
   });
+
+  it("flips O’Hara, Ana to Ana O'Hara with the apostrophe one-spelling notice", async () => {
+    const { applied, awards, notices, refine } = await accepted({
+      program_officer: 'O’Hara, Ana',
+    });
+    expect(applied.program_officer).toBe("Ana O'Hara");
+    expect(awards.poName).toBe('"Ana O\'Hara"');
+    expect(refine[0]?.sign_blck_name).toBe('"Ana O\'Hara"');
+    expect(notices).toEqual([
+      'program_officer was searched only as typed, because NSF takes one spelling here. It records some names without apostrophes, so repeat the call without them.',
+    ]);
+  });
+
+  it.each(['Eric C. Itsweire', 'William J. Wiseman, Jr.', 'Adams, Manda S.'])(
+    'emits no period notice for program_officer %s',
+    async (program_officer) => {
+      expect((await accepted({ program_officer })).notices).toEqual([]);
+    },
+  );
 
   it('preserves accents and one-spelling notice when flipping Last, First', async () => {
     const { applied, awards, notices, refine } = await accepted({
@@ -869,6 +997,7 @@ describe('awardee_country', () => {
       [{ awardee_uei: 'ABCDEFGHJKL1' }],
       [{ awardee_parent_uei: 'ABCDEFGHJKL2' }],
       [{ directorate: 'GEO' }],
+      [{ performance_country: 'United Kingdom' }],
       [{ performance_district: 'WA07' }],
       [{ performance_site: 'Riverbend Institute' }],
       [{ performance_state: 'WA' }],
@@ -967,6 +1096,144 @@ describe('awardee_country', () => {
   });
 });
 
+describe('performance_country', () => {
+  const noticesFor = async (input: Filters) => (await accepted(input)).notices;
+
+  it.each([
+    ['United Kingdom', 'United Kingdom', 'UK'],
+    ['united  kingdom', 'United Kingdom', 'UK'],
+    ['UK', 'United Kingdom', 'UK'],
+    ['uk', 'United Kingdom', 'UK'],
+    ['Great Britain', 'United Kingdom', 'UK'],
+    ['"Great Britain"', 'United Kingdom', 'UK'],
+    ['DE', 'Germany', 'GM,GE,BZ'],
+    ['Germany', 'Germany', 'GM,GE,BZ'],
+    ['Antarctica', 'Antarctica', 'AY'],
+    ['JP', 'Japan', 'JA'],
+    ['FR', 'France', 'FR'],
+    ['CA', 'Canada', 'CA'],
+    ['SW', 'Sweden', 'SW'],
+    ['Ivory Coast', "Côte d'Ivoire", 'IV'],
+    ['cote d’ivoire', "Côte d'Ivoire", 'IV'],
+    ['ｇｅｒｍａｎｙ', 'Germany', 'GM,GE,BZ'],
+    ['U.S.A.', 'United States', 'US'],
+    ['Micronesia', 'Micronesia', 'FM'],
+    ['Gabon', 'Gabon', 'GB'],
+  ])('%s is %s, and goes out as %s on both routes', async (typed, name, codes) => {
+    const { applied, awards, notices, refine } = await accepted({
+      performance_country: typed,
+    });
+    expect(applied.performance_country).toBe(name);
+    expect(awards.perfCountryCode).toBe(codes);
+    expect(refine[0]?.['perf_inst.perf_ctry_code']).toBe(codes);
+    expect(notices).toEqual([]);
+  });
+
+  it.each([
+    ['AU', 'Austria', 'Australia'],
+    ['au', 'Austria', 'Australia'],
+    ['GB', 'Gabon', 'United Kingdom'],
+    ['CH', 'China', 'Switzerland'],
+    ['CN', 'Comoros', 'China'],
+    ['ES', 'El Salvador', 'Spain'],
+    ['GQ', 'Guam', 'Equatorial Guinea'],
+  ])(
+    '%s is refused naming performance_country, as %s and %s',
+    async (performance_country, here, elsewhere) => {
+      expect(await refused({ performance_country })).toEqual({
+        message: `performance_country is a code for ${here} in NSF's list and for ${elsewhere} in ISO 3166. Send the name of the country you mean.`,
+        ok: false,
+        reason: 'invalid_filter',
+      });
+      expect(nsf.requests).toHaveLength(0);
+    },
+  );
+
+  it.each(['Puerto Rico', 'Guam', 'RQ', 'PR', 'GU', 'U.S. Virgin Islands'])(
+    '%s is refused and directed to performance_state',
+    async (performance_country) => {
+      expect(await refused({ performance_country })).toEqual({
+        message:
+          'NSF files US territories as states, so send one in performance_state, not in performance_country.',
+        ok: false,
+        reason: 'invalid_filter',
+      });
+      expect(nsf.requests).toHaveLength(0);
+    },
+  );
+
+  it.each(['England', 'Atlantis', 'XU', 'UR', 'Q', 'France, Germany', '__proto__'])(
+    '%s is refused naming performance_country and not repeated',
+    async (performance_country) => {
+      expect(await refused({ performance_country })).toEqual({
+        message:
+          "performance_country fits no single country in NSF's list. Send its full name in English, such as United Kingdom or Congo (Kinshasa).",
+        ok: false,
+        reason: 'invalid_filter',
+      });
+      expect(nsf.requests).toHaveLength(0);
+    },
+  );
+
+  it('is the same filter by name and by code', async () => {
+    const [byName, byCode] = [
+      await normalize({ performance_country: 'Germany' }),
+      await normalize({ performance_country: 'de' }),
+    ].map(({ result }) => result.ok && result.filters.parameters);
+    expect(byName).toBeTruthy();
+    expect(byCode).toEqual(byName);
+  });
+
+  it('is LATER_ONLY and suppresses missesHistorical and awardee_country pre-1976 notices, with no YO/CZ notice', async () => {
+    expect(
+      await noticesFor({ award_date_to: '1980-12-31', performance_country: 'United Kingdom' }),
+    ).toEqual([]);
+    for (const awardee_country of ['United States', 'France'])
+      expect(await noticesFor({ awardee_country, performance_country: 'United Kingdom' })).toEqual(
+        [],
+      );
+    for (const performance_country of [
+      'United States',
+      'France',
+      'Croatia',
+      'Czechia',
+      'Yugoslavia',
+      'Czechoslovakia',
+    ])
+      expect(await noticesFor({ performance_country })).toEqual([]);
+  });
+
+  it('adds a noMatchHint when non-US performance_country pairs with performance_state or performance_district', async () => {
+    const hintsFor = async (input: Filters) => {
+      const { result } = await normalize(input);
+      if (!result.ok) throw new Error(result.message);
+      return result.filters.noMatchHints;
+    };
+    expect(await hintsFor({ performance_country: 'Germany', performance_state: 'WA' })).toEqual([
+      'performance_state holds US states and territories only, and an award must match performance_country too; send one of them.',
+    ]);
+    expect(
+      await hintsFor({ performance_country: 'Germany', performance_district: 'WA07' }),
+    ).toEqual([
+      'performance_district holds US congressional districts only, and an award must match performance_country too; send one of them.',
+      'A state with one district has 00, as in VT00, and an award keeps the district it was filed under.',
+    ]);
+    expect(
+      await hintsFor({
+        performance_country: 'Germany',
+        performance_district: 'VT00',
+        performance_state: 'VT',
+      }),
+    ).toEqual([
+      'performance_state and performance_district hold US states, territories, and districts only, and an award must match performance_country too; send one of them.',
+    ]);
+    // US performance_country with state/district or non-US alone emits no conflict hint.
+    expect(await hintsFor({ performance_country: 'us', performance_state: 'WA' })).toEqual([]);
+    expect(await hintsFor({ performance_country: 'us', performance_district: 'VT00' })).toEqual([]);
+    expect(await hintsFor({ performance_country: 'Germany' })).toEqual([]);
+  });
+});
+
 /** NSF finds `A&M` and `A & M` alike, and nothing by `A and M`. */
 describe('a name that NSF can have with & or with and', () => {
   const NOTICE =
@@ -1018,7 +1285,11 @@ describe('names', () => {
     ['no accent', 'Munoz', '"Munoz"'],
     ['letters of another script', 'йод', '"йод"'],
     ['a hyphen', 'Smith-Doerr', 'Smith-Doerr'],
-    ['an apostrophe', "O'Brien", "O'Brien"],
+    ['an apostrophe', "O'Brien", '"O\'Brien OBrien"'],
+    ['an apostrophe with prefix risk', "O'Neil", '"O\'Neil ONeil"'],
+    ['multiple internal apostrophes', "O'D'A", '"O\'D\'A ODA"'],
+    ['an accent and apostrophe', "D'Amário", '"D\'Amário D\'Amario DAmário DAmario"'],
+    ['an accent and apostrophe on ñ', "O'Muñoz", '"O\'Muñoz O\'Munoz OMuñoz OMunoz"'],
   ])('with %s: %s goes out as %s, so that Li does not find Liu', async (_case, name, sent) => {
     const { applied, awards, notices, refine } = await accepted({ person_last_name: name });
     expect(awards['pi.pi_last_name']).toBe(sent);
@@ -1027,10 +1298,18 @@ describe('names', () => {
     expect(notices).toEqual([]);
   });
 
+  it('straightens curly apostrophe before quoting all four variants of D’Amário', async () => {
+    const { applied, awards, notices, refine } = await accepted({ person_last_name: 'D’Amário' });
+    expect(applied.person_last_name).toBe("D'Amário");
+    expect(awards['pi.pi_last_name']).toBe('"D\'Amário D\'Amario DAmário DAmario"');
+    expect(refine[0]?.['pi.pi_last_name']).toBe('"D\'Amário D\'Amario DAmário DAmario"');
+    expect(notices).toEqual([]);
+  });
+
   it.each(["'", '’', '‘', 'ʼ', '′', '´', '`', '＇'])(
     'typed with %s have a straight apostrophe',
     async (mark) => {
-      const { applied, awards, notices } = await accepted({
+      const { applied, awards, notices, refine } = await accepted({
         awardee_name: `Children${mark}s Hospital`,
         person_first_name: `D${mark}Arcy`,
         person_last_name: `O${mark}Brien`,
@@ -1038,12 +1317,21 @@ describe('names', () => {
       });
       expect(awards).toMatchObject({
         awardeeName: '"Children\'s Hospital"',
-        'pi.pi_frst_name': "D'Arcy",
-        'pi.pi_last_name': "O'Brien",
+        'pi.pi_frst_name': '"D\'Arcy DArcy"',
+        'pi.pi_last_name': '"O\'Brien OBrien"',
         poName: '"Ana O\'Hara"',
       });
+      expect(refine[0]).toMatchObject({
+        organization: '"Children\'s Hospital"',
+        'pi.pi_frst_name': '"D\'Arcy DArcy"',
+        'pi.pi_last_name': '"O\'Brien OBrien"',
+        sign_blck_name: '"Ana O\'Hara"',
+      });
+      expect(applied.person_first_name).toBe("D'Arcy");
       expect(applied.person_last_name).toBe("O'Brien");
-      expect(notices).toEqual([]);
+      expect(notices).toEqual([
+        'program_officer was searched only as typed, because NSF takes one spelling here. It records some names without apostrophes, so repeat the call without them.',
+      ]);
     },
   );
 
@@ -1056,13 +1344,15 @@ describe('names', () => {
     });
     expect(awards).toMatchObject({
       awardeeName: '"Childrens Hospital"',
-      'pi.pi_frst_name': "D'Arcy",
-      'pi.pi_last_name': "O'Brien",
+      'pi.pi_frst_name': '"D\'Arcy DArcy"',
+      'pi.pi_last_name': '"O\'Brien OBrien"',
       poName: '"Ana O\'Hara"',
     });
     expect(applied.awardee_name).toBe('Childrens Hospital');
     expect(applied.person_last_name).toBe("O'Brien");
-    expect(notices).toEqual([]);
+    expect(notices).toEqual([
+      'program_officer was searched only as typed, because NSF takes one spelling here. It records some names without apostrophes, so repeat the call without them.',
+    ]);
   });
 
   it.each([
@@ -1185,7 +1475,6 @@ describe('names', () => {
       { 'pi.pi_last_name': 'Muñoz-Torres' },
       'person_last_name was',
     ],
-    [{ person_last_name: 'D’Amário' }, { 'pi.pi_last_name': "D'Amário" }, 'person_last_name was'],
     [
       { person_first_name: 'É.', person_last_name: 'Li' },
       { 'pi.pi_frst_name': 'É', 'pi.pi_last_name': '"Li"' },
@@ -1219,16 +1508,230 @@ describe('names', () => {
     },
   );
 
+  it.each<[Filters, sent: Record<string, string>, notice: string]>([
+    [
+      { person_last_name: "'Brien" },
+      { 'pi.pi_last_name': "'Brien" },
+      'person_last_name was searched only as typed, because NSF takes one spelling here. It records some names without apostrophes, so repeat the call without them.',
+    ],
+    [
+      { person_last_name: "James'" },
+      { 'pi.pi_last_name': "James'" },
+      'person_last_name was searched only as typed, because NSF takes one spelling here. It records some names without apostrophes, so repeat the call without them.',
+    ],
+    [
+      { person_last_name: "O''Brien" },
+      { 'pi.pi_last_name': "O''Brien" },
+      'person_last_name was searched only as typed, because NSF takes one spelling here. It records some names without apostrophes, so repeat the call without them.',
+    ],
+    [
+      { person_last_name: "O'Brien-Smith" },
+      { 'pi.pi_last_name': "O'Brien-Smith" },
+      'person_last_name was searched only as typed, because NSF takes one spelling here. It records some names without apostrophes, so repeat the call without them.',
+    ],
+    [
+      { person_last_name: "De L'Isle" },
+      { 'pi.pi_last_name': "De L'Isle" },
+      'person_last_name was searched only as typed, because NSF takes one spelling here. It records some names without apostrophes, so repeat the call without them.',
+    ],
+    [
+      { person_first_name: "O'Brien-Smith", person_last_name: 'Li' },
+      { 'pi.pi_frst_name': "O'Brien-Smith", 'pi.pi_last_name': '"Li"' },
+      'person_first_name was searched only as typed, because NSF takes one spelling here. It records some names without apostrophes, so repeat the call without them.',
+    ],
+    [
+      { program_officer: "O'Hara" },
+      { poName: '"O\'Hara"' },
+      'program_officer was searched only as typed, because NSF takes one spelling here. It records some names without apostrophes, so repeat the call without them.',
+    ],
+    [
+      // poName ignores periods, so Kathleen M. O'Hara gets only the apostrophe notice.
+      { program_officer: "Kathleen M. O'Hara" },
+      { poName: '"Kathleen M. O\'Hara"' },
+      'program_officer was searched only as typed, because NSF takes one spelling here. It records some names without apostrophes, so repeat the call without them.',
+    ],
+    [
+      { person_last_name: 'St. John' },
+      { 'pi.pi_last_name': 'St. John' },
+      'person_last_name was searched only as typed, because NSF takes one spelling here. It records some names without periods, so repeat the call without them.',
+    ],
+    [
+      { person_last_name: 'St.John' },
+      { 'pi.pi_last_name': 'St.John' },
+      'person_last_name was searched only as typed, because NSF takes one spelling here. It records some names without periods, so repeat the call without them.',
+    ],
+    [
+      { person_first_name: 'J. Robert', person_last_name: 'Li' },
+      { 'pi.pi_frst_name': 'J. Robert', 'pi.pi_last_name': '"Li"' },
+      'person_first_name was searched only as typed, because NSF takes one spelling here. It records some names without periods, so repeat the call without them.',
+    ],
+    [
+      { person_first_name: 'S. Rao', person_last_name: 'Li' },
+      { 'pi.pi_frst_name': 'S. Rao', 'pi.pi_last_name': '"Li"' },
+      'person_first_name was searched only as typed, because NSF takes one spelling here. It records some names without periods, so repeat the call without them.',
+    ],
+    [
+      { program_officer: "José O'Hara" },
+      { poName: '"José O\'Hara"' },
+      'program_officer was searched only as typed, because NSF takes one spelling here. It records most names without accents and some without apostrophes, so repeat the call without them.',
+    ],
+    [
+      { person_last_name: "De L'Étoile" },
+      { 'pi.pi_last_name': "De L'Étoile" },
+      'person_last_name was searched only as typed, because NSF takes one spelling here. It records most names without accents and some without apostrophes, so repeat the call without them.',
+    ],
+    [
+      { person_last_name: 'St. René' },
+      { 'pi.pi_last_name': 'St. René' },
+      'person_last_name was searched only as typed, because NSF takes one spelling here. It records most names without accents and some without periods, so repeat the call without them.',
+    ],
+    [
+      { person_last_name: "St. O'Brien" },
+      { 'pi.pi_last_name': "St. O'Brien" },
+      'person_last_name was searched only as typed, because NSF takes one spelling here. It records some names without apostrophes or periods, so repeat the call without them.',
+    ],
+    [
+      { person_last_name: "St. O'René" },
+      { 'pi.pi_last_name': "St. O'René" },
+      'person_last_name was searched only as typed, because NSF takes one spelling here. It records most names without accents and some without apostrophes or periods, so repeat the call without them.',
+    ],
+    [
+      { person_first_name: 'É.', person_last_name: 'St. John' },
+      { 'pi.pi_frst_name': 'É', 'pi.pi_last_name': 'St. John' },
+      'person_last_name and person_first_name were searched only as typed, because NSF takes one spelling here. It records most names without accents and some without periods, so repeat the call without them.',
+    ],
+  ])(
+    'with single-spelling apostrophes or periods stay as typed and notify accurately: %j',
+    async (input, sent, notice) => {
+      const { awards, notices, refine } = await accepted(input);
+      expect(awards).toMatchObject(sent);
+      expect(refine[0]).toMatchObject(
+        Object.fromEntries(
+          Object.entries(sent).map(([key, value]) => [
+            key === 'poName' ? 'sign_blck_name' : key,
+            value,
+          ]),
+        ),
+      );
+      expect(notices).toEqual([notice]);
+    },
+  );
+
   it.each<[Filters]>([
     [{ person_last_name: 'De La Cruz' }],
     [{ person_last_name: 'Smith-Doerr' }],
     [{ person_first_name: 'José', person_last_name: 'Ó' }],
     [{ person_first_name: 'E', person_last_name: 'Li' }],
+    [{ person_first_name: 'J.', person_last_name: 'Li' }],
+    [{ person_first_name: 'J.', person_last_name: "O'Brien" }],
+    [{ person_first_name: "D'Arcy", person_last_name: "O'Brien" }],
     [{ program_officer: 'Ana Lindqvist' }],
+    [{ program_officer: 'Eric C. Itsweire' }],
     [{ person_last_name: 'Йо-Ли' }],
   ])('without another spelling, or with both sent, say nothing: %j', async (input) => {
     expect((await accepted(input)).notices).toEqual([]);
   });
+
+  it('describes apostrophe handling on input and applied_filters schemas', () => {
+    expect(awardFilterShape.person_last_name.description).toContain("O'Brien");
+    expect(awardFilterShape.person_first_name.description).toContain("D'Arcy");
+    expect(awardFilterShape.program_officer.description).toMatch(/apostrophe/i);
+    expect(awardFilterShape.program_officer.description).not.toMatch(/period/i);
+    expect(AppliedFiltersSchema.shape.person_last_name.description).toMatch(/apostrophe/i);
+    expect(AppliedFiltersSchema.shape.person_first_name.description).toMatch(/apostrophe/i);
+  });
+
+  it('isOneWord runs in linear thread-CPU time across 64x growth on worst-case shapes', () => {
+    // Stay below JSC YARR's 128 KiB JIT-to-interpreter threshold so Bun stays in one engine tier,
+    // and check 160k -> 320k separately above that threshold.
+    const BASE = 2_000;
+    const MAX = 128_000;
+    const PAIRS = 5;
+    const cpuUs = () => {
+      const usage = process.threadCpuUsage();
+      return usage.user + usage.system;
+    };
+    const timePerCall = (input: string, reps: number) => {
+      const start = cpuUs();
+      for (let i = 0; i < reps; i += 1) isOneWord(input);
+      return (cpuUs() - start) / reps;
+    };
+
+    const shapes: ReadonlyArray<{
+      baseReps: number;
+      build: (length: number) => string;
+      expected: boolean;
+      name: string;
+    }> = [
+      {
+        name: 'alternating letters and apostrophes ending in trailing apostrophe',
+        baseReps: 400,
+        expected: false,
+        build: (n) => "a'".repeat(Math.floor(n / 2)),
+      },
+      {
+        name: 'letters ending in doubled apostrophe',
+        baseReps: 400,
+        expected: false,
+        build: (n) => `${"a'".repeat(Math.floor(n / 2) - 2)}a''a`,
+      },
+      {
+        name: 'long letter run ending in trailing apostrophe',
+        baseReps: 400,
+        expected: false,
+        build: (n) => `${'a'.repeat(n - 1)}'`,
+      },
+      {
+        name: 'combining marks with apostrophes ending in period',
+        baseReps: 250,
+        expected: false,
+        build: (n) => `${"a\u0301'".repeat(Math.floor(n / 3))}.`,
+      },
+      {
+        name: 'valid alternating internal apostrophes',
+        baseReps: 400,
+        expected: true,
+        build: (n) => `${"a'".repeat(Math.floor(n / 2) - 1)}a`,
+      },
+    ];
+
+    for (const { baseReps, build, expected, name } of shapes) {
+      const baseInput = build(BASE);
+      expect(isOneWord(baseInput), name).toBe(expected);
+      for (let i = 0; i < 10; i += 1) isOneWord(baseInput);
+
+      let fullSpanRatio = Number.POSITIVE_INFINITY;
+      for (let size = BASE * 2; size <= MAX; size *= 2) {
+        const factor = size / BASE;
+        const largeInput = build(size);
+        expect(isOneWord(largeInput), `${name} @ ${size}`).toBe(expected);
+        const largeReps = Math.max(8, Math.floor(baseReps / factor));
+
+        let minRatio = Number.POSITIVE_INFINITY;
+        for (let trial = 0; trial < PAIRS; trial += 1) {
+          const baseUs = timePerCall(baseInput, baseReps);
+          const largeUs = timePerCall(largeInput, largeReps);
+          const ratio = largeUs / Math.max(baseUs, 0.05);
+          if (ratio < minRatio) minRatio = ratio;
+        }
+        expect(minRatio, `${name} @ ${size} (${factor}x)`).toBeLessThan(Math.max(factor * 4, 16));
+        if (size === MAX) fullSpanRatio = minRatio;
+      }
+      expect(fullSpanRatio, `${name} full 64x span`).toBeLessThan(256);
+
+      const input160k = build(160_000);
+      const input320k = build(320_000);
+      expect(isOneWord(input160k), `${name} @ 160000`).toBe(expected);
+      expect(isOneWord(input320k), `${name} @ 320000`).toBe(expected);
+      let highRatio = Number.POSITIVE_INFINITY;
+      for (let trial = 0; trial < PAIRS; trial += 1) {
+        const us160 = timePerCall(input160k, 8);
+        const us320 = timePerCall(input320k, 4);
+        highRatio = Math.min(highRatio, us320 / Math.max(us160, 0.05));
+      }
+      expect(highRatio, `${name} 160k -> 320k (2x)`).toBeLessThan(8);
+    }
+  }, 0);
 
   it('of awardees and programs lose their accents', async () => {
     nsfFindsPrograms(nsf, 'Cafe Science', [['571000', 'CAFE SCIENCE']]);
@@ -1399,6 +1902,7 @@ describe('a blank value', () => {
       division: blank,
       expiration_date_from: blank,
       expiration_date_to: blank,
+      performance_country: blank,
       performance_district: blank,
       performance_site: blank,
       performance_state: blank,
@@ -1464,7 +1968,7 @@ describe('the filters as understood', () => {
       person_last_name: 'De La Cruz',
       programs: [
         { code: '1045', kind: 'initiative', name: 'CAREER-Faculty Erly Career Dev' },
-        { code: '165000', kind: 'program' },
+        { code: '165000', kind: 'program', name: 'BIOLOGICAL OCEANOGRAPHY' },
       ],
       query: '"coral reef" AND bleaching OR kelp AND bleaching',
       status: 'any',
@@ -1625,6 +2129,7 @@ const TEXT_INPUTS = [
   'awardee_parent_uei',
   'performance_site',
   'performance_state',
+  'performance_country',
   'performance_district',
   'aln',
   'award_date_from',
@@ -1829,6 +2334,18 @@ describe('organizations', () => {
       { org_code_dir: '06000000', org_code_div: '06040000' },
       /moved from 06040000 to GCP 06200000; repeat the call with the new code for those\.$/,
     ],
+    [
+      'a former directorate abbreviation (EHR -> EDU 11000000)',
+      { directorate: 'EHR' },
+      { org_code_dir: '11000000' },
+      /^EHR is now EDU 11000000\.$/,
+    ],
+    [
+      'a split former division (IIP -> 07070000 with notice)',
+      { division: 'IIP' },
+      { org_code_div: '07070000' },
+      /Most former IIP awards moved out of 07070000:.*TI 15030000.*EEC 07050000/,
+    ],
   ])('%s', async (_title, input, sent, notice) => {
     const { awards, notices, refine } = await accepted(input);
     expect(awards).toEqual(sent);
@@ -1896,4 +2413,62 @@ describe('programs', () => {
     expect(message).toContain('Entry 3 of programs');
     expect(message).not.toContain('zyxprogram');
   });
+
+  it('names known codes sent directly, leaves unknown codes unnamed, and separates raw vs lookup hints', async () => {
+    const RAW_HINT =
+      'NSF matches nothing for a program code it does not know or that only manages awards; try the program by name.';
+    const LOOKUP_HINT = (codes: string) =>
+      `programs resolved to ${codes}, which NSF's program filter may match nothing under; search the program name in query with title_only: true and copy the codes from matching awards.`;
+
+    const known = await normalize({ programs: ['191Y00', '6890', '370Y00'] });
+    expect(known.result.ok && known.result.filters.applied.programs).toEqual([
+      { code: '191Y00', kind: 'program', name: 'Racial Equity in STEM Ed' },
+      { code: '6890', kind: 'initiative', name: 'RECOVERY ACT ACTION' },
+      { code: '370Y00', kind: 'program' },
+    ]);
+    expect(known.result.ok && known.result.filters.noMatchHints).toEqual([RAW_HINT]);
+
+    nsfFindsPrograms(nsf, 'BII', [['179Y00', 'BII-Bio Integration Institutes']]);
+    const lookupOnly = await normalize({ programs: ['BII'] });
+    expect(lookupOnly.result.ok && lookupOnly.result.filters.noMatchHints).toEqual([
+      LOOKUP_HINT('179Y00'),
+    ]);
+
+    const mixed = await normalize({ programs: ['BII', '191Y00'] });
+    expect(mixed.result.ok && mixed.result.filters.noMatchHints).toEqual([
+      RAW_HINT,
+      LOOKUP_HINT('179Y00'),
+    ]);
+
+    for (const bundled of ['CAREER', 'CREST', 'RCN', 'NEON']) {
+      const res = await normalize({ programs: [bundled] });
+      expect(res.result.ok && res.result.filters.noMatchHints).toEqual([]);
+    }
+  });
+});
+
+describe('inactive assistance listings', () => {
+  const INACTIVE =
+    'Inactive. NSF files its old awards under current listings, so aln finds none; USAspending keeps this number.';
+  const RECOVERY = `${INACTIVE} For Recovery Act awards, send 6890 in programs.`;
+
+  it.each([
+    ['47.080', INACTIVE],
+    ['47.081', INACTIVE],
+    ['47.082', RECOVERY],
+  ])('adds a noMatchHint for inactive ALN %s', async (aln, hint) => {
+    const { result } = await normalize({ aln });
+    expect(result.ok && result.filters.applied.aln).toBe(aln);
+    expect(result.ok && result.filters.notices).toEqual([]);
+    expect(result.ok && result.filters.noMatchHints).toEqual([hint]);
+  });
+
+  it.each(['47.041', '47.049', '47.083', '47.084', '47.099'])(
+    'adds no retired-ALN noMatchHint for %s',
+    async (aln) => {
+      const { result } = await normalize({ aln });
+      expect(result.ok && result.filters.applied.aln).toBe(aln);
+      expect(result.ok && result.filters.noMatchHints).toEqual([]);
+    },
+  );
 });

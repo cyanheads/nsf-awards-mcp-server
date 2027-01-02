@@ -81,14 +81,14 @@ export const awardFilterShape = {
   ),
   title_only: flag('Match query against titles only. Needs query.'),
   person_last_name: optionalText(
-    "Investigator's last name, in full. Matches by name only, so different people can share a result. Muñoz finds Munoz too, not the reverse.",
+    "Investigator's last name, in full. Matches by name only, so different people can share a result. Muñoz finds Munoz and O'Brien finds OBrien, not the reverse.",
   ),
   person_first_name: optionalText(
-    "Investigator's first name as NSF records it, such as Christopher, not Chris. One letter finds every first name that starts with it. José finds Jose too, not the reverse. Needs person_last_name.",
+    "Investigator's first name as NSF records it, such as Christopher, not Chris. One letter finds every first name that starts with it. José finds Jose and D'Arcy finds DArcy, not the reverse. Needs person_last_name.",
   ),
   include_co_pi: flag('Also match co-investigators when a person name is given. Default true.'),
   program_officer: optionalText(
-    'Name of the NSF program officer; Last, First is normalized to First Last. A last name alone works and can match several officers. An accented name is searched only as typed, and NSF records most without accents.',
+    'Name of the NSF program officer; Last, First is normalized to First Last. A last name alone works and can match several officers. Accents and apostrophes are searched only as typed; NSF records most without accents and some without apostrophes.',
   ),
   awardee_name: optionalText(
     "Organization that received the award, as a phrase from the name NSF records, such as University of California-Berkeley. A leading The is stripped and common official names that differ from NSF's filing are mapped; short names such as UC Berkeley and MIT find other organizations or none.",
@@ -108,6 +108,9 @@ export const awardFilterShape = {
   ),
   performance_state: optionalText(
     "Two-letter code of the state where the work is done, which can differ from the awardee's state.",
+  ),
+  performance_country: optionalText(
+    "Country where the work is done, by its name in English, which can differ from the awardee's country. A two-letter code works too unless ambiguous between NSF's FIPS 10-4 codes and ISO 3166; US territories go in performance_state.",
   ),
   performance_district: optionalText(
     'Congressional district where the work is done, such as WA07. Use 00 for an at-large seat. Leaves out awards to individuals, such as fellowships, which NSF often files under a home address, so it cannot be sent with person_last_name, performance_site, or award_type Fellowship Award.',
@@ -158,7 +161,10 @@ const ProgramSchema = z
     kind: z
       .enum(['program', 'initiative'])
       .describe('program for a budget line that funds awards, initiative for a tag across them.'),
-    name: z.string().optional().describe("NSF's name for it. Absent when the code was sent."),
+    name: z
+      .string()
+      .optional()
+      .describe("NSF's name for it. Absent for a code NSF's program lists do not name."),
   })
   .describe('One program or initiative.');
 
@@ -166,9 +172,11 @@ const ProgramSchema = z
 export const AppliedFiltersSchema = z.object({
   query: appliedText('Query as sent to NSF.'),
   title_only: z.literal(true).optional().describe('Set when only titles were searched.'),
-  person_last_name: appliedText('Last name. One word with an accent was also searched without it.'),
+  person_last_name: appliedText(
+    'Last name. One word with an accent or apostrophe was also searched without it.',
+  ),
   person_first_name: appliedText(
-    'First name. One word with an accent was also searched without it.',
+    'First name. One word with an accent or apostrophe was also searched without it.',
   ),
   include_co_pi: z.boolean().optional().describe('Whether co-investigators matched too.'),
   program_officer: appliedText('Program officer.'),
@@ -181,6 +189,7 @@ export const AppliedFiltersSchema = z.object({
     'Phrase as sent to NSF for the institution where the work is done.',
   ),
   performance_state: appliedText('State where the work is done.'),
+  performance_country: appliedText('Country where the work is done.'),
   performance_district: appliedText('Congressional district where the work is done.'),
   directorate: appliedText('Directorate code.'),
   division: appliedText('Division code.'),
@@ -276,8 +285,10 @@ export async function normalizeFilters(
         applied,
         ...explainFilters(applied, {
           fiscalYear,
+          hasRawProgramCode: programs.hasRawCode,
           input,
           lookupNotices: [...organizations.notices, ...programs.notices],
+          lookupProgramCodes: programs.lookupCodes,
           query,
           siteAlternateName: officialAwardeeAlias(applied.performance_site),
         }),
@@ -309,11 +320,12 @@ function checkValues(input: AwardFilterInput, query: string | undefined): Applie
     awardee_name: awardeeText(input.awardee_name),
     awardee_uei: uei('awardee_uei'),
     awardee_parent_uei: uei('awardee_parent_uei'),
-    awardee_country: country(bareText('awardee_country', input.awardee_country)),
+    awardee_country: country('awardee_country', input.awardee_country),
     awardee_states: stateCodes('awardee_states', input.awardee_states),
     performance_site: institutionText('performance_site', input.performance_site),
     performance_state:
       input.performance_state && stateCode('performance_state', input.performance_state),
+    performance_country: country('performance_country', input.performance_country),
     performance_district: district(input.performance_district),
     directorate: undefined,
     division: undefined,
@@ -354,8 +366,13 @@ async function resolveOrganizations(
 async function resolvePrograms(
   entries: string[],
   lookups: FilterLookups,
-): Promise<{ notices: string[]; used?: Program[] }> {
-  if (!entries.some(Boolean)) return { notices: [] };
+): Promise<{
+  hasRawCode: boolean;
+  lookupCodes: string[];
+  notices: string[];
+  used?: Program[];
+}> {
+  if (!entries.some(Boolean)) return { hasRawCode: false, lookupCodes: [], notices: [] };
   const resolution = await lookups.programs(entries);
   if (!resolution.ok) {
     const { candidates, cause, message, reason } = resolution;
@@ -365,9 +382,11 @@ async function resolvePrograms(
       ...(cause && { options: { cause } }),
     });
   }
-  const { notices, programs } = resolution;
+  const { hasRawCode, lookupCodes, notices, programs } = resolution;
   const hasBothKinds = new Set(programs.map(({ kind }) => kind)).size > 1;
   return {
+    hasRawCode,
+    lookupCodes,
     notices: hasBothKinds
       ? [
           ...notices,
@@ -495,6 +514,22 @@ const OFFICIAL_AWARDEE_NAMES = new Map<string, string>([
   ['georgia institute of technology', 'Georgia Tech Research Corporation'],
   ['purdue university west lafayette', 'Purdue University'],
   ['university of washington seattle', 'University of Washington'],
+  ['virginia tech', 'Virginia Polytechnic Institute and State University'],
+  ['university at buffalo', 'SUNY at Buffalo'],
+  ['university of illinois chicago', 'University of Illinois at Chicago'],
+  ['university at albany', 'SUNY at Albany'],
+  ['city college of new york', 'CUNY City College'],
+  ['binghamton university', 'SUNY at Binghamton'],
+  ['american museum of natural history', 'American Museum Natural History'],
+  ['university corporation for atmospheric research', 'University Corporation For Atmospheric Res'],
+  ['st. louis university', 'Saint Louis University'],
+  [
+    'north carolina a&t state university',
+    'North Carolina Agricultural & Technical State University',
+  ],
+  ['university of colorado denver', 'University of Colorado at Denver'],
+  ['cuny graduate center', 'CUNY Graduate School University Center'],
+  ['florida a&m university', 'Florida Agricultural and Mechanical University'],
 ]);
 
 /** Generational suffixes that follow a comma in a personal name rather than `Last, First`. */
@@ -570,22 +605,28 @@ function matching(
   throw new Refusal(`${name} takes ${form}.`);
 }
 
-/** The name of the one country `text` means. */
-function country(text: string | undefined): string | undefined {
+/** The name of the one country `value` means. */
+function country(
+  field: 'awardee_country' | 'performance_country',
+  value: string | undefined,
+): string | undefined {
+  const text = bareText(field, value);
   if (text === undefined) return;
   const [found, other] = countriesCalled(text);
   if (!found)
     throw new Refusal(
-      "awardee_country fits no single country in NSF's list. Send its full name in English, such as United Kingdom or Congo (Kinshasa).",
+      `${field} fits no single country in NSF's list. Send its full name in English, such as United Kingdom or Congo (Kinshasa).`,
     );
   if (other)
     throw new Refusal(
-      `awardee_country is a code for ${found.name} in NSF's list and for ${other.name} in ISO 3166. Send the name of the country you mean.`,
+      `${field} is a code for ${found.name} in NSF's list and for ${other.name} in ISO 3166. Send the name of the country you mean.`,
     );
-  if (found.isUsTerritory)
+  if (found.isUsTerritory) {
+    const stateField = field === 'awardee_country' ? 'awardee_states' : 'performance_state';
     throw new Refusal(
-      'NSF files US territories as states, so send one in awardee_states, not in awardee_country.',
+      `NSF files US territories as states, so send one in ${stateField}, not in ${field}.`,
     );
+  }
   return found.name;
 }
 

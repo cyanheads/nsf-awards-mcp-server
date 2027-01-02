@@ -31,8 +31,8 @@ function resolve(...entries: string[]): Promise<ProgramResolution> {
 async function resolved(...entries: string[]) {
   const resolution = await resolve(...entries);
   if (!resolution.ok) throw new Error(`Not resolved: ${resolution.message}`);
-  const { notices, programs } = resolution;
-  return { codes: programs.map(({ code }) => code), notices, programs };
+  const { hasRawCode, lookupCodes, notices, programs } = resolution;
+  return { codes: programs.map(({ code }) => code), hasRawCode, lookupCodes, notices, programs };
 }
 
 async function refused(...entries: string[]) {
@@ -46,14 +46,43 @@ const paths = () => nsf.requests.map(({ url }) => new URL(url).pathname.replace(
 
 describe('a code', () => {
   it.each([
-    ['127100', '127100', 'program'],
-    ['017y00', '017Y00', 'program'],
-    ['1045', '1045', 'initiative'],
-    ['075z', '075Z', 'initiative'],
-  ])('%s is used as %s, a %s without a name, and not looked up', async (entry, code, kind) => {
-    expect(await resolve(entry)).toEqual({ notices: [], ok: true, programs: [{ code, kind }] });
-    expect(nsf.requests).toHaveLength(0);
-  });
+    ['127100', '127100', 'program', 'COMPUTATIONAL MATHEMATICS'],
+    ['017y00', '017Y00', 'program', 'Polar Special Initiatives'],
+    ['191y00', '191Y00', 'program', 'Racial Equity in STEM Ed'],
+    ['1045', '1045', 'initiative', 'CAREER-Faculty Erly Career Dev'],
+    ['075z', '075Z', 'initiative', 'Artificial Intelligence (AI)'],
+    ['6890', '6890', 'initiative', 'RECOVERY ACT ACTION'],
+  ])(
+    '%s is used as %s, a known %s named from the bundled map, and not looked up',
+    async (entry, code, kind, name) => {
+      expect(await resolve(entry)).toEqual({
+        hasRawCode: true,
+        lookupCodes: [],
+        notices: [],
+        ok: true,
+        programs: [{ code, kind, name }],
+      });
+      expect(nsf.requests).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    ['370y00', '370Y00', 'program'],
+    ['999999', '999999', 'program'],
+    ['9999', '9999', 'initiative'],
+  ])(
+    '%s is used as %s, an unknown %s without a name, and not looked up',
+    async (entry, code, kind) => {
+      expect(await resolve(entry)).toEqual({
+        hasRawCode: true,
+        lookupCodes: [],
+        notices: [],
+        ok: true,
+        programs: [{ code, kind }],
+      });
+      expect(nsf.requests).toHaveLength(0);
+    },
+  );
 });
 
 describe('a bundled acronym', () => {
@@ -78,6 +107,12 @@ describe('a bundled acronym', () => {
     ['SaTC', ['806000'], 'program'],
     ['IGERT', ['133500'], 'program'],
     ['HBCU-UP', ['159400'], 'program'],
+    ['CRII', ['8228'], 'initiative'],
+    ['SGER', ['9237'], 'initiative'],
+    ['CIF', ['779700'], 'program'],
+    ['CREST', ['913100'], 'program'],
+    ['TCUP', ['174400'], 'program'],
+    ['GK-12', ['717900'], 'program'],
   ])('%s stands for %j in any case, without a lookup', async (acronym, codes, kind) => {
     for (const entry of [acronym, acronym.toLowerCase(), acronym.toUpperCase()]) {
       const { notices, programs } = await resolved(entry);
@@ -87,13 +122,103 @@ describe('a bundled acronym', () => {
     expect(nsf.requests).toHaveLength(0);
   });
 
+  it.each<[string, string[], 'initiative' | 'program', string]>([
+    [
+      'RCN',
+      ['1664'],
+      'initiative',
+      '1664 covers Research Coordination Networks in biology (251 of 480 awards with RCN in the title); search RCN in query with title_only: true for the rest.',
+    ],
+    [
+      'Research Coordination Networks',
+      ['1664'],
+      'initiative',
+      '1664 covers Research Coordination Networks in biology (251 of 480 awards with RCN in the title); search RCN in query with title_only: true for the rest.',
+    ],
+    [
+      'NEON',
+      ['795900'],
+      'program',
+      "795900 covers research that uses NEON, not the observatory's own facility awards such as 2217817; search NEON in query with title_only: true for the rest.",
+    ],
+    [
+      'National Ecological Observatory Network',
+      ['795900'],
+      'program',
+      "795900 covers research that uses NEON, not the observatory's own facility awards such as 2217817; search NEON in query with title_only: true for the rest.",
+    ],
+  ])(
+    '%s resolves to %j without a lookup and carries its coverage notice',
+    async (entry, codes, kind, notice) => {
+      for (const variant of [entry, entry.toLowerCase()]) {
+        const { notices, programs } = await resolved(variant);
+        expect(programs).toEqual(codes.map((code) => ({ code, kind, name: expect.any(String) })));
+        expect(notices).toEqual([notice]);
+      }
+      expect(nsf.requests).toHaveLength(0);
+    },
+  );
+
+  it('does not attach bundled RCN or NEON notices when their raw codes are sent', async () => {
+    for (const code of ['1664', '795900']) {
+      const { codes, notices } = await resolved(code);
+      expect(codes).toEqual([code]);
+      expect(notices).toEqual([]);
+    }
+    expect(nsf.requests).toHaveLength(0);
+  });
+
   it.each([
     ['long-term ecological research', ['119500', '112600']],
     ['Secure & Trustworthy Cyberspace', ['806000']],
     ['Advanced Technological Education', ['741200']],
+    ['CISE Research Initiation Initiative', ['8228']],
+    ['Computer and Information Science and Engineering Research Initiation Initiative', ['8228']],
+    ['Small Grants for Exploratory Research', ['9237']],
+    ['Communications and Information Foundations', ['779700']],
+    ['Communication and Information Foundations', ['779700']],
+    ['Centers of Research Excellence in Science and Technology', ['913100']],
+    ['Centers for Research Excellence in Science and Technology', ['913100']],
+    ['Tribal Colleges and Universities Program', ['174400']],
+    ['Tribal College and University Program', ['174400']],
+    ['Graduate Teaching Fellows in K-12 Education', ['717900']],
+    ['Graduate STEM Fellows in K-12 Education', ['717900']],
+    ['GK12', ['717900']],
+    ['Research Coordination Network', ['1664']],
   ])('can be written out: %s', async (name, codes) => {
     expect((await resolved(name)).codes).toEqual(codes);
     expect(nsf.requests).toHaveLength(0);
+  });
+
+  it.each<[string, RawProgram[], string]>([
+    [
+      'AGEP',
+      [
+        ['151500', 'AGEP'],
+        ['687100', 'INNOV INSTIT INTEGRAT-AGEP'],
+      ],
+      '151500',
+    ],
+    ['NRT', [['199700', 'NSF Research Traineeship (NRT)']], '199700'],
+    ['ERI', [['180Y00', 'ERI-Eng. Research Initiation']], '180Y00'],
+    [
+      'I-Corps',
+      [
+        ['802300', 'I-Corps'],
+        ['170Y00', 'I-Corps Hubs'],
+        ['804500', 'I-Corps-Nodes'],
+      ],
+      '802300',
+    ],
+    ['POSE', [['211Y00', 'POSE']], '211Y00'],
+    ['MCA', [['138Z', 'Mid-Career Advancement (MCA)']], '138Z'],
+    ['OPUS', [['7276', 'OPUS']], '7276'],
+  ])('leaves %s unbundled so live lookup resolves it to %s', async (acronym, found, expected) => {
+    nsfFindsPrograms(nsf, acronym, found);
+    const { codes, notices } = await resolved(acronym);
+    expect(codes).toEqual([expected]);
+    expect(notices).toEqual([]);
+    expect(nsf.requests).toHaveLength(4);
   });
 });
 
@@ -286,6 +411,8 @@ describe("a program's own tag", () => {
     nsfFindsPrograms(nsf, 'Computational Mathematics', found);
     expect(await resolved('Computational Mathematics')).toEqual({
       codes: ['127100'],
+      hasRawCode: false,
+      lookupCodes: ['127100'],
       notices: [NOTICE],
       programs: [{ code: '127100', kind: 'program', name: 'COMPUTATIONAL MATHEMATICS' }],
     });
@@ -332,15 +459,28 @@ describe('four letters that fit no name', () => {
   const nsfTags = (total: number) =>
     nsf.answerAll(AWARDS, () => Response.json(awardsBody([], total)));
 
-  it('are a reference code when a count finds an award with it', async () => {
+  it('are a reference code when a count finds an award with it, named when known', async () => {
     nsfFindsPrograms(nsf, 'smet', []);
     nsfTags(12);
     expect(await resolve('smet')).toEqual({
+      hasRawCode: true,
+      lookupCodes: [],
       notices: [],
       ok: true,
-      programs: [{ code: 'SMET', kind: 'initiative' }],
+      programs: [{ code: 'SMET', kind: 'initiative', name: 'SCIENCE, MATH, ENG & TECH EDUCATION' }],
     });
+    // Cached hit still marks hasRawCode and leaves lookupCodes empty.
+    expect(await resolve('smet')).toMatchObject({ hasRawCode: true, lookupCodes: [] });
     expect(queriesTo(nsf, AWARDS)).toEqual([{ offset: '0', ProgRefCode: 'SMET', rpp: '0' }]);
+
+    nsfFindsPrograms(nsf, 'zyxq', []);
+    expect(await resolve('zyxq')).toEqual({
+      hasRawCode: true,
+      lookupCodes: [],
+      notices: [],
+      ok: true,
+      programs: [{ code: 'ZYXQ', kind: 'initiative' }],
+    });
   });
 
   it('are unknown when no award has it', async () => {
@@ -392,8 +532,37 @@ describe('several entries', () => {
       expect((await resolved(...entries)).programs).toEqual([
         { code: '1045', kind: 'initiative', name: 'CAREER-Faculty Erly Career Dev' },
       ]);
+      expect((await resolved(...entries)).hasRawCode).toBe(true);
+      expect((await resolved(...entries)).lookupCodes).toEqual([]);
     },
   );
+
+  it('tracks origin cleanly across bundled, lookup-resolved, and raw-code mixtures', async () => {
+    nsfFindsPrograms(nsf, 'BII', [['179Y00', 'BII-Bio Integration Institutes']]);
+    nsfFindsPrograms(nsf, 'CNS', [['083Y00', 'CNS-Comp & Netwrk Systems Core']]);
+    expect(await resolved('CAREER', 'CREST', 'RCN', 'NEON')).toMatchObject({
+      hasRawCode: false,
+      lookupCodes: [],
+    });
+    expect(await resolved('BII', 'BII', 'CNS')).toMatchObject({
+      hasRawCode: false,
+      lookupCodes: ['179Y00', '083Y00'],
+    });
+    expect(await resolved('BII', '999999')).toMatchObject({
+      hasRawCode: true,
+      lookupCodes: ['179Y00'],
+    });
+    expect(await resolved('BII', '191Y00')).toMatchObject({
+      hasRawCode: true,
+      lookupCodes: ['179Y00'],
+    });
+    // Bundled name wins over raw-code lookup in either order for LTER's older 112600 code.
+    expect((await resolved('112600', 'LTER')).programs).toEqual(
+      expect.arrayContaining([
+        { code: '112600', kind: 'program', name: 'LONG-TERM ECOLOGICAL RES (LTER)' },
+      ]),
+    );
+  });
 
   it('of nothing but blanks are no program', async () => {
     expect((await resolved('', '')).programs).toEqual([]);

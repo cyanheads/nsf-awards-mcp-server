@@ -120,11 +120,16 @@ export const SIZE_BANDS: ReadonlyMap<string, string> = new Map([
   ['5', 'Over $1,000,000'],
 ]);
 
+const RETIRED_ALN_NOTE =
+  'Inactive. NSF files its old awards under current listings, so aln finds none; USAspending keeps this number.';
+
 /** NSF's assistance listings, under the titles SAM.gov gives them. */
 export const ASSISTANCE_LISTINGS: ReadonlyArray<{
   aln: string;
-  /** Closed to new awards; older ones keep the number. */
+  /** Inactive. NSF files its old awards under current listings, so `aln` finds none; USAspending keeps this number. */
   isRetired?: true;
+  /** Extra guidance for finding awards that USAspending files under this inactive listing. */
+  retiredHint?: string;
   title: string;
 }> = [
   { aln: '47.041', title: 'Engineering' },
@@ -142,15 +147,34 @@ export const ASSISTANCE_LISTINGS: ReadonlyArray<{
     isRetired: true,
     title: 'Office of Experimental Program to Stimulate Competitive Research',
   },
-  { aln: '47.082', isRetired: true, title: 'Trans-NSF Recovery Act Research Support' },
+  {
+    aln: '47.082',
+    isRetired: true,
+    retiredHint: 'For Recovery Act awards, send 6890 in programs.',
+    title: 'Trans-NSF Recovery Act Research Support',
+  },
   { aln: '47.083', title: 'Integrative Activities' },
   { aln: '47.084', title: 'Technology, Innovation, and Partnerships' },
 ];
+
+const RETIRED_ALN_NOTES: ReadonlyMap<string, string> = new Map(
+  ASSISTANCE_LISTINGS.filter(({ isRetired }) => isRetired).map(({ aln, retiredHint }) => [
+    aln,
+    retiredHint ? `${RETIRED_ALN_NOTE} ${retiredHint}` : RETIRED_ALN_NOTE,
+  ]),
+);
+
+/** Why an inactive assistance listing matches no awards at NSF, or `undefined` for other values. */
+export function retiredAlnNote(aln: string): string | undefined {
+  return RETIRED_ALN_NOTES.get(aln);
+}
 
 /** A program under the names people use, with NSF's codes and names for it. */
 interface BundledProgram {
   codes: ReadonlyArray<{ code: string; name: string }>;
   names: readonly string[];
+  /** Shown when resolved by name or acronym, never when the code itself was sent. */
+  notice?: string;
 }
 
 /**
@@ -246,5 +270,61 @@ export const BUNDLED_PROGRAMS: readonly BundledProgram[] = [
   {
     names: ['HBCU-UP', 'Historically Black Colleges and Universities Undergraduate Program'],
     codes: [{ code: '159400', name: 'Hist Black Colleges and Univ' }],
+  },
+  {
+    names: [
+      'CRII',
+      'CISE Research Initiation Initiative',
+      'Computer and Information Science and Engineering Research Initiation Initiative',
+    ],
+    codes: [{ code: '8228', name: 'CISE Resrch Initiatn Initiatve' }],
+  },
+  {
+    names: ['SGER', 'Small Grants for Exploratory Research'],
+    codes: [{ code: '9237', name: 'SMALL GRANTS-EXPLORATORY RSRCH' }],
+  },
+  {
+    names: [
+      'CIF',
+      'Communications and Information Foundations',
+      'Communication and Information Foundations',
+    ],
+    codes: [{ code: '779700', name: 'Comm & Information Foundations' }],
+  },
+  {
+    names: [
+      'CREST',
+      'Centers of Research Excellence in Science and Technology',
+      'Centers for Research Excellence in Science and Technology',
+    ],
+    codes: [{ code: '913100', name: 'Centers for Rsch Excell in S&T' }],
+  },
+  {
+    names: [
+      'TCUP',
+      'Tribal Colleges and Universities Program',
+      'Tribal College and University Program',
+    ],
+    codes: [{ code: '174400', name: 'Tribal College & Univers Prog' }],
+  },
+  {
+    names: ['NEON', 'National Ecological Observatory Network'],
+    codes: [{ code: '795900', name: 'MacroSysBIO & NEON-Enabled Sci' }],
+    notice:
+      "795900 covers research that uses NEON, not the observatory's own facility awards such as 2217817; search NEON in query with title_only: true for the rest.",
+  },
+  {
+    names: [
+      'GK-12',
+      'Graduate Teaching Fellows in K-12 Education',
+      'Graduate STEM Fellows in K-12 Education',
+    ],
+    codes: [{ code: '717900', name: 'GRAD TEACHING FELLOWS IN K-12' }],
+  },
+  {
+    names: ['RCN', 'Research Coordination Networks', 'Research Coordination Network'],
+    codes: [{ code: '1664', name: 'RESEARCH COORD NETWK IN BIO SC' }],
+    notice:
+      '1664 covers Research Coordination Networks in biology (251 of 480 awards with RCN in the title); search RCN in query with title_only: true for the rest.',
   },
 ];

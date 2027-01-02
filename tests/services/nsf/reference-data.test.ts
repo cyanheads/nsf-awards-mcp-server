@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { countriesCalled } from '@/services/nsf/countries.js';
+import { PROGRAM_ELEMENT_NAMES, PROGRAM_REFERENCE_NAMES } from '@/services/nsf/program-codes.js';
 import {
   BUNDLED_PROGRAMS,
   filedStates,
@@ -55,7 +56,39 @@ it('size bands meet without a gap, upper bounds inclusive', () => {
 
 it('no two bundled programs share a name or a code', () => {
   const names = BUNDLED_PROGRAMS.flatMap((program) => program.names.map((n) => n.toLowerCase()));
+  const folded = BUNDLED_PROGRAMS.flatMap((program) =>
+    program.names.map((n) =>
+      n
+        .toLowerCase()
+        .replaceAll('&', 'and')
+        .replace(/[^a-z0-9]/g, ''),
+    ),
+  );
   const codes = BUNDLED_PROGRAMS.flatMap((program) => program.codes.map(({ code }) => code));
   expect(new Set(names).size).toBe(names.length);
+  expect(new Set(folded).size).toBe(folded.length);
   expect(new Set(codes).size).toBe(codes.length);
+});
+
+describe('generated program code maps', () => {
+  it('hold expected NSF program element and reference names without placeholders', () => {
+    expect(PROGRAM_ELEMENT_NAMES.get('191Y00')).toBe('Racial Equity in STEM Ed');
+    expect(PROGRAM_ELEMENT_NAMES.get('127100')).toBe('COMPUTATIONAL MATHEMATICS');
+    expect(PROGRAM_ELEMENT_NAMES.get('126400')).toBe('ALGEBRA,NUMBER THEORY,AND COM');
+    expect(PROGRAM_ELEMENT_NAMES.get('132000')).toBe('Economics');
+    expect(PROGRAM_ELEMENT_NAMES.get('370Y00')).toBeUndefined();
+
+    expect(PROGRAM_REFERENCE_NAMES.get('1045')).toBe('CAREER-Faculty Erly Career Dev');
+    expect(PROGRAM_REFERENCE_NAMES.get('6890')).toBe('RECOVERY ACT ACTION');
+    expect(PROGRAM_REFERENCE_NAMES.get('9999')).toBeUndefined();
+
+    for (const [code, name] of PROGRAM_ELEMENT_NAMES) {
+      expect(code).toHaveLength(6);
+      expect(name.toLowerCase()).not.toBe('data not available');
+    }
+    for (const [code, name] of PROGRAM_REFERENCE_NAMES) {
+      expect(code).toHaveLength(4);
+      expect(name.toLowerCase()).not.toBe('data not available');
+    }
+  });
 });

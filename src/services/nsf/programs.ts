@@ -8,6 +8,7 @@
 import { McpError } from '@cyanheads/mcp-ts-core/errors';
 import { foldName } from './fold-name.js';
 import type { NsfCall, NsfClient, ProgramListing } from './nsf-client.js';
+import { PROGRAM_ELEMENT_NAMES, PROGRAM_REFERENCE_NAMES } from './program-codes.js';
 import { BUNDLED_PROGRAMS } from './reference-data.js';
 
 const KEEP_MS = 24 * 60 * 60 * 1_000;
@@ -16,7 +17,7 @@ const KEPT_NAMES = 500;
 /** `program` for a budget line that funds awards, `initiative` for a tag across programs. */
 export type ProgramKind = 'program' | 'initiative';
 
-/** A code to search with. `name` is absent when the caller sent the code itself. */
+/** A code to search with. `name` is absent for a code sent directly that NSF's lists do not name. */
 export interface Program {
   code: string;
   kind: ProgramKind;
@@ -25,25 +26,37 @@ export interface Program {
 
 /** The codes to search with, or the declared error to throw. A message never repeats an entry. */
 export type ProgramResolution =
-  | { ok: true; notices: string[]; programs: Program[] }
   | {
-      ok: false;
+      hasRawCode: boolean;
+      lookupCodes: string[];
+      notices: string[];
+      ok: true;
+      programs: Program[];
+    }
+  | {
       candidates?: Program[];
       cause?: McpError;
       message: string;
+      ok: false;
       reason: 'ambiguous_program' | 'program_lookup_unavailable' | 'unknown_program';
     };
 
 /** What one name stands for. `isWhole` is false when it is only part of the one name found. */
 type Match =
-  | { type: 'one'; isWhole: boolean; program: Program; tag?: string | undefined }
-  | { type: 'several'; candidates: Program[] }
+  | {
+      isRawCode?: true;
+      isWhole: boolean;
+      program: Program;
+      tag?: string | undefined;
+      type: 'one';
+    }
+  | { candidates: Program[]; type: 'several' }
   | { type: 'none' };
 
 const bundled = new Map(
-  BUNDLED_PROGRAMS.flatMap(({ codes, names }) => {
-    const programs = codes.map(({ code, name }) => toProgram(code, name));
-    return names.map((name) => [comparable(name), programs] as const);
+  BUNDLED_PROGRAMS.flatMap(({ codes, names, notice }) => {
+    const entry = { notice, programs: codes.map(({ code, name }) => toProgram(code, name)) };
+    return names.map((name) => [comparable(name), entry] as const);
   }),
 );
 
@@ -70,17 +83,24 @@ export class ProgramDirectory {
   async resolve(entries: string[], call: NsfCall): Promise<ProgramResolution> {
     const programs = new Map<string, Program>();
     const notices = new Set<string>();
+    const lookupCodes = new Set<string>();
+    let hasRawCode = false;
     let lookups: NsfCall | undefined;
 
     for (const [index, entry] of entries.entries()) {
       if (entry === '') continue;
       const place = `Entry ${index + 1} of programs`;
-      const known = isCode(entry)
-        ? [toProgram(entry.toUpperCase())]
-        : bundled.get(comparable(entry));
-      if (known) {
-        for (const program of known)
-          if (!programs.get(program.code)?.name) programs.set(program.code, program);
+      const bundledMatch = bundled.get(comparable(entry));
+      if (bundledMatch) {
+        for (const program of bundledMatch.programs) programs.set(program.code, program);
+        if (bundledMatch.notice) notices.add(bundledMatch.notice);
+        continue;
+      }
+      if (isCode(entry)) {
+        const code = entry.toUpperCase();
+        hasRawCode = true;
+        const program = toProgram(code, knownProgramName(code));
+        if (!programs.get(program.code)?.name) programs.set(program.code, program);
         continue;
       }
 
@@ -103,8 +123,10 @@ export class ProgramDirectory {
         case 'several':
           return ambiguous(place, match.candidates);
         case 'one': {
-          const { isWhole, program, tag } = match;
+          const { isRawCode, isWhole, program, tag } = match;
           programs.set(program.code, program);
+          if (isRawCode) hasRawCode = true;
+          else lookupCodes.add(program.code);
           if (!isWhole)
             notices.add(
               `${place} matched part of one name, ${codeAndName(program)}; send a code if that is the wrong program.`,
@@ -116,7 +138,13 @@ export class ProgramDirectory {
         }
       }
     }
-    return { ok: true, notices: [...notices], programs: [...programs.values()] };
+    return {
+      hasRawCode,
+      lookupCodes: [...lookupCodes],
+      notices: [...notices],
+      ok: true,
+      programs: [...programs.values()],
+    };
   }
 
   private async match(name: string, call: NsfCall): Promise<Match> {
@@ -130,7 +158,13 @@ export class ProgramDirectory {
       const code = name.toUpperCase();
       const parameters = [{ input: 'programs', name: 'ProgRefCode', value: code }];
       const { total } = await this.client.readAwards({ count: 0, parameters }, call);
-      if (total > 0) match = { type: 'one', isWhole: true, program: toProgram(code) };
+      if (total > 0)
+        match = {
+          isRawCode: true,
+          isWhole: true,
+          program: toProgram(code, PROGRAM_REFERENCE_NAMES.get(code)),
+          type: 'one',
+        };
     }
 
     this.known.delete(key);
@@ -206,6 +240,10 @@ function codeAndName({ code, name }: Program): string {
 /** Six characters for a program element, four for a reference code, with at least one digit. */
 function isCode(entry: string): boolean {
   return /^(?:[A-Z\d]{4}|[A-Z\d]{6})$/i.test(entry) && /\d/.test(entry);
+}
+
+function knownProgramName(code: string): string | undefined {
+  return code.length === 4 ? PROGRAM_REFERENCE_NAMES.get(code) : PROGRAM_ELEMENT_NAMES.get(code);
 }
 
 function toProgram(code: string, name?: string): Program {
