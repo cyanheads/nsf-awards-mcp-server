@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.1.5](changelog/0.1.x/0.1.5.md) — 2027-01-01
+
+Adds lead PI IDs, performance country filtering and SQL staging, and offline program-name resolution, alongside institution aliases, former organization mappings, and punctuation-safe name matching.
+
 ## [0.1.4](changelog/0.1.x/0.1.4.md) — 2026-12-27
 
 Search and total NSF awards across campuses by parent UEI, with separate figures for each recipient.
