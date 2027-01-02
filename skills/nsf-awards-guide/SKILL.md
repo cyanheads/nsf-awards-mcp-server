@@ -4,7 +4,7 @@ description: Gates and identifier hops for the nsf_* tools over National Science
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.3"
+  version: "1.4"
 ---
 
 ## Scope
@@ -16,10 +16,11 @@ Who NSF funded, for what, and how much it committed, read live from NSF's award 
 | Identifier | Comes from | Leads to |
 |:--|:--|:--|
 | Award number (`1901031`) | every award row | nsf_get_awards. USAspending files a grant or cooperative agreement as `ASST_NON_1901031_049`. OpenAlex lists papers that acknowledge the bare number, and can hold more than NSF's own list |
+| PI ID | `pi_id` on search rows, full records, and SQL `awards_` | Helps group awards by lead investigator across institutions. Lead PI only (not a co-PI searched for), can retain a former PI's ID after a transfer, and some people have two IDs; NSF does not filter by it |
 | DOI | `doi` and any `additional_dois` on a publication in nsf_get_awards | Look up each in Crossref or OpenAlex. A correction can come first. Check titles and relations before citing the paper |
 | UEI | the awardee on a row, and the key of a `by_awardee` row | the awardee UEI filter here, and the recipient in USAspending. A `by_awardee` UEI row joins pre-UEI awards matching the same name and state (without conflicting countries), so it can hold more awards than filtering by `awardee_uei` returns |
 | Parent UEI | `awardee.parent_uei` in search or detail | Use `awardee_parent_uei` for a system and check the campuses in `by_awardee`. Adding `awardee_uei` restricts the result to one direct recipient |
-| ALN (`47.049`) | award rows, or nsf_list_reference | Grants.gov and USAspending. It covers a whole directorate, and one call can list many, so it never identifies a program |
+| ALN (`47.049`) | award rows, or nsf_list_reference | Grants.gov and USAspending. It covers a whole directorate, and one call can list many, so it never identifies a program. NSF shows an award's current listing while USAspending keeps the original one; retired listings (`47.080`, `47.081`, `47.082`) find none here (for Recovery Act awards, send `6890` in `programs`) |
 | Division code | nsf_list_reference topic organizations | the division filter. One field can have two; see Gates |
 | Program code (`127100`), initiative code (`1045`) | full records in nsf_get_awards, or `applied_filters` after a search by name | the programs filter, and the code columns in SQL |
 
@@ -47,7 +48,7 @@ Who NSF funded, for what, and how much it committed, read live from NSF's award 
 
 - **An institution's full name can still miss,** because the awardee can be its foundation or university system. Common official names (such as `Georgia Institute of Technology` or `Pennsylvania State University`) are rewritten for `awardee_name`, and a leading `The ` is dropped, but other institutions are still recorded under a foundation or shortened form. When an institution finds little, try the campus or city word alone, or put its everyday name in the query with its state, read the awardee on those rows, and filter by that.
 - **A UEI misses awards that carry none,** mostly old ones: one university has 9,498 awards by name and 8,005 by UEI. Use the name for history. Even a campus with a UEI can lack a recorded parent. Check individual campuses before calling a system total complete.
-- **A partner is not an awardee.** Check the performance site filter for work done at an institution while another holds the award (39 awards are carried out at Oak Ridge National Laboratory, 25 of them held by others), and the query for a partner named only in the abstract. A fellow holds their own award, so look for an institution's fellows by performance site and award type, for those who started in 2012 or later.
+- **A partner is not an awardee.** Check the performance site filter for work done at an institution while another holds the award (39 awards are carried out at Oak Ridge National Laboratory, 25 of them held by others), and the query for a partner named only in the abstract. For work carried out in another country, use `performance_country` (distinct from `awardee_country`, largely unpopulated before 2000, and withheld on output for fellows without a host institution). A fellow holds their own award, so look for an institution's fellows by performance site and award type, for those who started in 2012 or later.
 - **For awards before about 1990 a topic search sees little more than titles.** Try broader title words, an investigator, or an institution, and say that only titles were searched.
 - **A word matches only as written.** With start dates from 2018 through 2020, `permafrost microbe` finds nothing, `permafrost microbial` 15 awards, and `permafrost microb*` 21. End a word with `*` before you call a topic unfunded. An accented word also finds its plain spelling, but not the reverse: a search for El Nino finds 845 of the 1,061 awards that El Niño finds, so send the accented form.
 - **A missing passage in a cut report proves nothing.** `project_outcomes_cut_by_nsf: true` means NSF no longer has the rest of the report, or cut it before any text.
@@ -55,10 +56,10 @@ Who NSF funded, for what, and how much it committed, read live from NSF's award 
 
 ### Before saying "this person"
 
-- **The tools return no person identifier.** One common first and last name matched 44 awards at 22 institutions. List the awards, then group them by middle initial, field, institution, and dates before you count any as one person's.
+- **Use `pi_id` to group lead-investigator awards across institutions, then verify.** One common first and last name matched 44 awards at 22 institutions. `pi_id` identifies the lead PI only (awards where the person is a co-PI carry the lead's ID), can retain a former PI's ID after a transfer, is absent on pre-1976 awards and some contracts and fellowships, and some people have two IDs. Still check middle initial, field, institution, and dates before counting awards as one person's.
 - A new institution alone doesn't mean a new person, because people move. Different fields, or awards running at the same time in unrelated places, do suggest two. An ORCID or OpenAlex author on a listed paper can settle it.
 - **Never total a name.** An analysis by name adds namesakes together and includes awards where the person is only a co-investigator. Narrow it to one institution at a time, and call the result "awards on which they are an investigator", since the money goes to the institution.
-- **NSF records most names without accents.** One accented last or first name is searched both ways, but a name of several words, with a hyphen or an apostrophe, or a program officer only as typed: repeat the call without accents. An unaccented name never finds the accented one, so try that spelling too.
+- **NSF records most names without accents and some without apostrophes or periods.** A one-word accented or internal-apostrophe last or first name (`Muñoz`, `O'Brien`) is searched both ways, but multi-word, hyphenated, or dotted names (`O'Brien-Smith`, `St. John`), and `program_officer` accents or apostrophes, are searched only as typed: repeat the call without them. An unaccented or apostrophe-free name never finds the marked form, so try that spelling too.
 - A first name matches only as NSF records it, so Chris misses Christopher. When it finds too little, send the first letter alone, which finds every name that starts with it, and pick from the rows.
 
 ## Workflows
@@ -84,7 +85,7 @@ WHERE o.fiscal_year = 2025
 GROUP BY a.awardee_state ORDER BY obligated DESC
 ```
 
-Add `AND a.managing_program_code = '127100'` to keep the money of awards that program managed. Sum `o.amount` after this join, never `a.obligated_amount`, which repeats for every year of an award. No breakdown goes by country; group by `a.awardee_country` for that.
+Add `AND a.managing_program_code = '127100'` to keep the money of awards that program managed. Sum `o.amount` after this join, never `a.obligated_amount`, which repeats for every year of an award. No breakdown goes by country; group by `a.awardee_country` or `a.performance_country` for that (`performance_country` is distinct from `awardee_country` and is `NULL` for fellows without a host institution).
 
 - **Two programs, topics, or people can share awards.** Combine their awards tables with `UNION`, which drops the repeats. `UNION ALL` is safe only for sets that can't overlap, such as two divisions.
 - **Look for an initiative code in `program_reference_codes` only.** In `program_element_codes`, a pattern for `1045` also catches program `104500`. Equality fails in both columns, because most awards list several codes: in one set `= '1045'` found 1 of 53.

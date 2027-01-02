@@ -52,7 +52,7 @@ Ships the [`nsf-awards-guide`](./skills/nsf-awards-guide/SKILL.md) agent skill (
 ### `nsf_search_awards` <sub>tool</sub>
 
 - `query` searches titles and abstracts with `"phrases"`, `*` and `?` wildcards, `AND`, `OR`, `NOT`, and parentheses. Supply both sides of `AND` and `OR`. Use `microb*` to find microbe, microbes, and microbial
-- Filter by investigator, program officer, awardee (name, UEI, state, or country), place of work (institution, state, or congressional district), directorate, division, ALN, award type, `status`, amount, and award, start, or expiration date
+- Filter by investigator, program officer, awardee (name, UEI, state, or country), place of work (institution, state, country, or congressional district), directorate, division, ALN, award type, `status`, amount, and award, start, or expiration date
 - For a university system, copy `awardee.parent_uei` from a search or detail row into `awardee_parent_uei`. Only awards with that recorded parent match. Add `awardee_uei` to narrow to one recipient
 - `programs` takes names, acronyms, or codes, NSF-wide initiatives included: `Computational Mathematics`, `LTER`, `CAREER`. A name that fits several fails as `ambiguous_program` with every matching code, name and kind
 - `sort` is `newest` start date first (default) or `award_number`, the one to use for reading a whole list; there is no ranking by relevance. `limit` is 25 by default and 250 at most, and `offset` reaches the first 10,000 matches
@@ -119,7 +119,7 @@ Ships the [`nsf-awards-guide`](./skills/nsf-awards-guide/SKILL.md) agent skill (
 
 - `topic` is `organizations`, `award_types`, `assistance_listings`, `query_syntax`, `fields`, or `coverage`; `contains` keeps the entries that hold all of its words
 - `contains` accepts pasted terms such as `“Fellowship Award”` and `MPS–Core`. Omit it to list the whole topic
-- NSF renumbered its divisions in 2026, so one field can have an old code and a new one. `organizations` lists both and marks the new ones
+- NSF renumbered its divisions in 2026, so one field can have an old code and a new one. `organizations` lists both, notes former names that resolve to a current code, and marks the new ones
 
 ## Features
 
@@ -127,7 +127,7 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 
 NSF-specific:
 
-- Only funded awards are published. There are no declined proposals or reviews, so a success rate can't be worked out
+- Only funded awards are published. There are no declined proposals or reviews, so a success rate can't be worked out from them. NSF gives its own on [NSF by the Numbers](https://www.nsf.gov/about/nsf-by-the-numbers)
 - Dollars are obligations, money NSF has committed. What was paid out is in [USAspending](https://www.usaspending.gov/)
 - `obligated_amount` uses the yearly sum because NSF’s reported total can still include money it took back. A sum slightly above the reported figure also counts if rounding explains the difference. A larger excess or missing lines leave the reported amount without a yearly split. Full records and SQL tables include `reported_obligated` whenever available
 - Old records are thin. Most awards from before 1976 have only a title, awardee, state, amount, and start and expiration dates, and few from before 1990 have an abstract

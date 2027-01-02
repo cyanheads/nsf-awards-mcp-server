@@ -6,6 +6,11 @@
 **Engines:** Bun ≥1.5.0, Node ≥24.0.0
 **MCP SDK:** `@modelcontextprotocol/server` ^2.6.0
 **Zod:** ^4.6.7
+**Visibility:** public
+**GitHub Issues:** yes — run `gh issue list` before starting; file what you don't fix
+**Releases:** yes — version bump, dated changelog, annotated tag, GitHub Release
+**Gate:** `bun run devcheck`
+**Ships to:** npm, the MCP Registry, and GHCR, on release
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
 
@@ -36,12 +41,12 @@ NSF documents only `/v1/awards.json`. The rest of this list was measured, and it
 - **`/v2/refine` never errors.** An unknown parameter makes every count zero. Its parameter names often differ from `/v1`, and its counts are used only when they agree with the search total.
 - **Order:** the default sort reorders ties between requests, so pages can repeat or miss rows. `sortKey=awardNumber` is stable and compares text.
 - **`Keyword` and `keyword` differ.** The capitalized one reads title and abstract. The lower-case one reads every field, contact details included, and is used only for the fixed termination phrase.
-- **Investigator names match by prefix** unless quoted, and a quoted one of several words matches each word alone, so only a single-word name is quoted, with its spelling without accents in the same quotes (`"Muñoz Munoz"`). `awardee_name` and `performance_site`, which NSF matches as phrases, and `program_officer` are always quoted.
+- **Investigator names match by prefix** unless quoted, and a quoted one of several words matches each word alone, so only a single-word name (including internal apostrophes) is quoted, with its deduplicated typed, unaccented, and apostrophe-removed spellings in the same quotes (`"Muñoz Munoz"`, `"O'Brien OBrien"`). Multi-word, hyphenated, and dotted investigator names stay bare as single spellings. `awardee_name` and `performance_site`, which NSF matches as phrases, and `program_officer` (accents and apostrophes as typed; periods ignored by NSF) are always quoted.
 - **Accents, apostrophes, and small digits are compared exactly or dropped.** `spellings.ts` rewrites characters before a query is parsed and gives the other spellings that `query-grammar.ts` adds. A new name filter goes through `bareText`, which does the character step.
 - **Country codes are FIPS 10-4, not ISO** (`AU` is Austria), and some awards in US territories have a second state code (`GQ` for Guam). `countries.ts`, and `filedStates` and `postalState` in `reference-data.ts`, translate them.
 - **Awards from before 1976** (`histAwd`) carry the day NSF loaded them, 2004-04-13, as their award date. That date is dropped.
 - **`01/01/1900` means no date**, and any date before 1950 is read as absent.
-- **Divisions were renumbered in 2026**, so one field can have an old code and a new one (`organizations.ts`).
+- **Divisions were renumbered in 2026**, so one field can have an old code and a new one, and former names map to their current successors (`organizations.ts`).
 - **Rows are heavy.** An average row is 10 to 13 KB, publications can carry one to hundreds of KB, and there is no compression or field selection.
 
 NSF publishes no rate limit. The client paces itself with two pacers of 3 requests each (interactive and cohort), retries once, and gives a call 50 seconds. For live checks by hand, a few serial requests spaced a second or more apart are enough (a recommendation).
@@ -198,7 +203,8 @@ src/
     sql-only.ts                # Disables a tool while SQL is off
   services/nsf/                # Client, filters (inputs, parameters, notices), query grammar,
                                # spellings, mapper, plain text, contact masking, award numbers,
-                               # programs, organizations, countries, reference data
+                               # programs, program-codes.ts, organizations, countries,
+                               # reference data
   services/cohort/             # Cohort, its lists and start-date windows, the two parts of a
                                # fiscal year, page reader, cursor store, breakdowns, SQL tables,
                                # caller SQL
